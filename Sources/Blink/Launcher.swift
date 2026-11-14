@@ -409,6 +409,9 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         super.init()
 
+        // AppKit only applies .nonactivatingPanel to the window server when the style mask is set after init.
+        // Without this, showing the panel activates Blink, and macOS won't put it over a fullscreen app.
+        panel.styleMask = [.borderless, .nonactivatingPanel]
         panel.isFloatingPanel = true
         panel.level = .modalPanel
         panel.backgroundColor = .clear
