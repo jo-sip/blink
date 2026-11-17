@@ -423,7 +423,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         #endif
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = Launcher.spaces
         panel.delegate = self
 
         // Two floating pieces: the search bar, and the results below it with a gap between.
@@ -570,7 +570,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         if isVisible, prompt == nil { engine.requery() }
     }
 
-    func toggle() { isVisible ? hide() : show() }
+    /// Open on another Space counts as closed, so the hotkey brings it here rather than hiding it.
+    func toggle() { isVisible && panel.isOnActiveSpace ? hide() : show() }
 
     /// For screenshots: a colourful wallpaper window just behind the launcher (BLINK_BACKDROP=1).
     private var backdrop: NSWindow?
@@ -625,7 +626,23 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         }
         placeBackdrop()
         panel.makeKeyAndOrderFront(nil)
+        pullToActiveSpace()
         panel.makeFirstResponder(field)
+    }
+
+    private static let spaces: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+    /// macOS sometimes drops the panel from a Space (seen on fullscreen apps after Blink has run a while), even
+    /// though it should join every Space, and then it opens where you can't see it. Changing the collection
+    /// behaviour doesn't put it back; ordering it in with .moveToActiveSpace does. That has to stay set while it's
+    /// open (switching straight back undoes the move), so hide() restores joining every Space.
+    private func pullToActiveSpace() {
+        guard panel.isVisible, !panel.isOnActiveSpace else { return }
+        Log.write("launcher opened off the current Space; moving it here")
+        panel.orderOut(nil)
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.makeKeyAndOrderFront(nil)
+        if !panel.isOnActiveSpace { Log.write("launcher is still off the current Space") }
     }
 
     func show(query: String) {
@@ -713,6 +730,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         pendingHide?.cancel()
         pendingHide = nil
         panel.orderOut(nil)
+        panel.collectionBehavior = Launcher.spaces
     }
 
     /// Take keyboard focus back without disturbing what has been typed.
@@ -720,6 +738,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         wantsOpen = true
         panel.orderFrontRegardless()
         panel.makeKey()
+        pullToActiveSpace()
         if field.currentEditor() == nil {
             panel.makeFirstResponder(field)
             let end = (field.stringValue as NSString).length
