@@ -5,6 +5,7 @@ enum Icon {
     case none
     case file(String)    // icon of the file/app at this path
     case symbol(String)  // SF Symbol name
+    case type(String)    // the system's icon for this uniform type identifier
     case thumbnail(String) // an image file, shown as itself
     case contact(String) // a contact's photo, by contact identifier (falls back to a person symbol)
 }
@@ -60,7 +61,7 @@ struct Prompt {
     var context: (() -> [ContextMessage])? = nil
     /// Stay open after sending: show the sent message, its delivery status and new replies as they arrive.
     var live = false
-    /// Runs on the main thread. Returns an error message, or nil on success.
+    /// Runs off the main thread (sending can take a while). Returns an error message, or nil on success.
     let submit: (String) -> String?
 }
 
@@ -71,6 +72,7 @@ enum Action {
     case run(() -> Void)
     case complete(String)  // replace the query text
     case prompt(Prompt)
+    case search(String, String)  // go to a scope with this text; esc comes back
     case mode(String)      // scope the launcher to the provider with this keyword
     case togglePin(String) // pin or unpin the item with this id
     case update(() -> Void) // change something and stay open (e.g. delete a clipboard entry)
@@ -80,6 +82,25 @@ enum Action {
 struct ItemAction {
     let title: String
     let action: Action
+    /// SF Symbol shown in the list of actions.
+    var symbol: String {
+        if case .togglePin = action { return title == "Pin" ? "pin" : "pin.slash" }
+        switch title {
+        case "Open": return "arrow.up.forward.app"
+        case "Show in Finder": return "folder"
+        case "Copy Text": return "text.viewfinder"
+        case "Copy", "Copy File", "Copy Path", "Copy Link", "Copy link": return "doc.on.doc"
+        case "Paste": return "doc.on.clipboard"
+        case "Delete": return "trash"
+        case "Reply", "Message": return "arrowshape.turn.up.left"
+        case "Open in Messages": return "message"
+        case "Contact Card": return "person.crop.circle"
+        case "Run": return "play"
+        case "Edit": return "pencil"
+        case "Search": return "magnifyingglass"
+        default: return "circle"
+        }
+    }
     init(_ title: String, _ action: Action) {
         self.title = title
         self.action = action
@@ -97,13 +118,35 @@ struct Item {
     var subtitle: String = ""
     var icon: Icon = .none
     var badge: String? = nil
+    /// Keys that do the same from anywhere, always shown on the row.
+    var shortcut: String? = nil
     var score: Int = 0
     var action: Action = .none
     var altAction: Action? = nil  // cmd+return
     /// Shown above everything when nothing is typed; arrow onto it and just start typing to reply.
     var pinned = false
-    /// ⌘1…⌘9 actions, shown on the highlighted row. The first is normally the same as ↩.
+    /// What ⌘Y shows.
+    var preview: Preview? = nil
+    /// Everything it can do (⌘K, or ⌘1…⌘9). The first is normally the same as ↩.
     var actions: [ItemAction] = []
+
+    /// What ↩ does, in a word (nil: nothing).
+    var returnLabel: String? {
+        switch action {
+        case .none: return nil
+        case .mode, .search: return "Search"
+        case .complete: return "Complete"
+        case .prompt: return actions.first?.title ?? "Reply"
+        case .copy: return "Copy"
+        case .open, .run: return actions.first?.title ?? (id.hasPrefix("web.") ? "Search" : id.hasPrefix("system.") ? "Run" : id.hasPrefix("quit.") ? "Quit" : "Open")
+        case .togglePin, .update: return actions.first?.title ?? "OK"
+        }
+    }
+
+    /// How VoiceOver reads the row.
+    var spoken: String {
+        [title, subtitle.isEmpty ? nil : subtitle, badge.map { "\($0) unread" }].compactMap { $0 }.joined(separator: ", ")
+    }
 }
 
 /// Everything the launcher can search is a Provider.
@@ -112,6 +155,8 @@ struct Item {
 protocol Provider: AnyObject {
     var name: String { get }
     var keyword: String? { get }
+    /// What to say under its row, if not how to type its code.
+    var codeHint: String? { get }
     var icon: Icon { get }
     /// Slow providers (disk, database, subprocess) run off the main thread.
     var isAsync: Bool { get }
@@ -121,6 +166,11 @@ protocol Provider: AnyObject {
     var includeInGlobal: Bool { get }
     /// How many of its results join ordinary queries (nil: the files setting).
     var globalLimit: Int? { get }
+    /// Where they rank there: apps start around 60, web searches come last at -100.
+    var globalBase: Int { get }
+    /// Only joins ordinary queries when nothing clearly fits by name: typing "safari" means the app, not the
+    /// files that mention it.
+    var isFallback: Bool { get }
     func search(_ query: String) -> [Item]
     /// Offers pinned items (shown when the query is empty). Runs off the main thread.
     var providesPinned: Bool { get }
@@ -133,11 +183,14 @@ protocol Provider: AnyObject {
 
 extension Provider {
     var keyword: String? { nil }
+    var codeHint: String? { nil }
     var icon: Icon { .symbol("puzzlepiece.extension") }
     var isAsync: Bool { false }
     var expandsOnPrefix: Bool { false }
     var includeInGlobal: Bool { false }
     var globalLimit: Int? { nil }
+    var globalBase: Int { 60 }
+    var isFallback: Bool { false }
     var providesPinned: Bool { false }
     func pinned() -> [Item] { [] }
     func favorites(_ ids: [String]) -> [Item] { [] }

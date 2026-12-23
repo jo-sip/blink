@@ -23,27 +23,25 @@ enum Paths {
 }
 
 struct FilesConfig: Codable, Equatable {
-    /// Type this, then a space, to search files: "f invoice".
-    var keyword = "f"
     /// Folders to search (everything beneath them).
     var scopes = ["~"]
     /// Folder names to skip anywhere in a path.
     var excludes = ["Library", "node_modules", ".git", ".Trash"]
-    var maxResults = 20
     /// Also show file matches under apps for ordinary queries (3+ characters).
     var includeInDefaultResults = false
     var defaultResultsLimit = 5
+    /// Also find documents, screenshots and pictures by the words inside them.
+    var searchContents = true
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = FilesConfig()
-        keyword = try c.decodeIfPresent(String.self, forKey: .keyword) ?? d.keyword
         scopes = try c.decodeIfPresent([String].self, forKey: .scopes) ?? d.scopes
         excludes = try c.decodeIfPresent([String].self, forKey: .excludes) ?? d.excludes
-        maxResults = try c.decodeIfPresent(Int.self, forKey: .maxResults) ?? d.maxResults
         includeInDefaultResults = try c.decodeIfPresent(Bool.self, forKey: .includeInDefaultResults) ?? d.includeInDefaultResults
+        searchContents = try c.decodeIfPresent(Bool.self, forKey: .searchContents) ?? d.searchContents
         defaultResultsLimit = try c.decodeIfPresent(Int.self, forKey: .defaultResultsLimit) ?? d.defaultResultsLimit
     }
 }
@@ -55,6 +53,8 @@ struct ClipboardConfig: Codable, Equatable {
     /// Opens Blink straight into clipboard history.
     var hotkey = "cmd+option+c"
     var maxItems = 200
+    /// Read the words in copied images (on this Mac), so you can search for them.
+    var readImages = true
     /// Never record copies made in these apps (bundle identifiers).
     var ignoreApps = ["com.1password.1password", "com.agilebits.onepassword7", "com.apple.keychainaccess",
                       "com.bitwarden.desktop", "com.lastpass.LastPass", "com.apple.Passwords"]
@@ -68,6 +68,7 @@ struct ClipboardConfig: Codable, Equatable {
         keyword = try c.decodeIfPresent(String.self, forKey: .keyword) ?? d.keyword
         hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
         maxItems = try c.decodeIfPresent(Int.self, forKey: .maxItems) ?? d.maxItems
+        readImages = try c.decodeIfPresent(Bool.self, forKey: .readImages) ?? d.readImages
         ignoreApps = try c.decodeIfPresent([String].self, forKey: .ignoreApps) ?? d.ignoreApps
     }
 }
@@ -75,6 +76,8 @@ struct ClipboardConfig: Codable, Equatable {
 struct Config: Codable, Equatable {
     var hotkey = "cmd+space"
     var launchAtLogin = true
+    /// Ask GitHub once a day whether there's a newer Blink. Off means Blink never uses the network by itself.
+    var checkForUpdates = false
     var clipboard = ClipboardConfig()
     /// Most results any query returns (the list scrolls).
     var maxResults = 40
@@ -90,6 +93,14 @@ struct Config: Codable, Equatable {
     /// Unread messages newer than this many minutes are pinned as "Reply to …" when Blink opens (0 turns it off).
     var messagesPinMinutes = 15
     var extraAppDirs: [String] = []
+    /// Show System Settings pages and what's on them ("battery health") in every search.
+    var systemSettings = true
+    /// Show shortcuts from the Shortcuts app in every search.
+    var appleShortcuts = true
+    /// Show Lock Screen, Sleep, Empty Trash, "quit safari" and so on.
+    var systemCommands = true
+    /// Other names to find an app by: app name → what you might type instead. Apps you don't have are ignored.
+    var appAliases = Config.defaultAppAliases
     /// Folders that show up in every search by name (missing ones are skipped).
     var places = ["~", "~/Desktop", "~/Downloads", "~/Documents", "~/Library/Mobile Documents/com~apple~CloudDocs",
                   "/Applications", "~/Pictures", "~/Movies", "~/Music", "~/Code", "~/.Trash"]
@@ -108,6 +119,7 @@ struct Config: Codable, Equatable {
         let d = Config()
         hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? d.checkForUpdates
         clipboard = try c.decodeIfPresent(ClipboardConfig.self, forKey: .clipboard) ?? d.clipboard
         maxResults = try c.decodeIfPresent(Int.self, forKey: .maxResults) ?? d.maxResults
         visibleRows = try c.decodeIfPresent(Int.self, forKey: .visibleRows) ?? d.visibleRows
@@ -116,10 +128,62 @@ struct Config: Codable, Equatable {
         messagesIncludeUnknownSenders = try c.decodeIfPresent(Bool.self, forKey: .messagesIncludeUnknownSenders) ?? d.messagesIncludeUnknownSenders
         messagesPinMinutes = try c.decodeIfPresent(Int.self, forKey: .messagesPinMinutes) ?? d.messagesPinMinutes
         shortcuts = try c.decodeIfPresent([String: String].self, forKey: .shortcuts) ?? d.shortcuts
+        // Files used to have a code ("f"). Extra codes someone made for it still go there.
+        struct Old: Decodable { var keyword: String? }
+        if let old = (try? c.decode(Old.self, forKey: .files))?.keyword {
+            shortcuts = shortcuts.mapValues { $0 == old ? FilesProvider.scope : $0 }
+        }
         places = try c.decodeIfPresent([String].self, forKey: .places) ?? d.places
         extraAppDirs = try c.decodeIfPresent([String].self, forKey: .extraAppDirs) ?? d.extraAppDirs
+        systemSettings = try c.decodeIfPresent(Bool.self, forKey: .systemSettings) ?? d.systemSettings
+        appleShortcuts = try c.decodeIfPresent(Bool.self, forKey: .appleShortcuts) ?? d.appleShortcuts
+        systemCommands = try c.decodeIfPresent(Bool.self, forKey: .systemCommands) ?? d.systemCommands
+        appAliases = try c.decodeIfPresent([String: [String]].self, forKey: .appAliases) ?? d.appAliases
         searches = try c.decodeIfPresent([SearchEngine].self, forKey: .searches) ?? d.searches
     }
+
+    /// Only words that the app's own name doesn't already match ("gpt" finds ChatGPT without help).
+    static let defaultAppAliases: [String: [String]] = [
+        "Activity Monitor": ["task manager", "processes"],
+        "Amphetamine": ["caffeine", "keep awake"],
+        "Apps": ["launchpad"],
+        "BambuStudio": ["3d print", "slicer"],
+        "Books": ["ibooks"],
+        "Calendar": ["ical"],
+        "ChatGPT": ["codex", "openai"],
+        "Claude": ["anthropic", "cowork"],
+        "Contacts": ["address book"],
+        "Digital Color Meter": ["eyedropper", "color picker"],
+        "Docker": ["containers"],
+        "FaceTime": ["video call"],
+        "Firefox": ["browser"],
+        "Ghostty": ["terminal", "shell"],
+        "Google Chrome": ["browser"],
+        "HandBrake": ["video converter"],
+        "iTerm": ["terminal", "shell"],
+        "Mail": ["email"],
+        "Messages": ["imessage", "sms", "texts"],
+        "Microsoft Excel": ["spreadsheet"],
+        "Microsoft PowerPoint": ["slides"],
+        "Mission Control": ["expose"],
+        "Music": ["itunes"],
+        "Numbers": ["spreadsheet"],
+        "Passwords": ["keychain"],
+        "Photos": ["iphoto"],
+        "Preview": ["pdf"],
+        "QuickTime Player": ["screen recording"],
+        "Reminders": ["todo"],
+        "Safari": ["browser"],
+        "Screenshot": ["screen recording"],
+        "Surfshark": ["vpn"],
+        "System Information": ["about this mac"],
+        "System Settings": ["preferences", "prefs"],
+        "TablePlus": ["database", "sql"],
+        "Tailscale": ["vpn"],
+        "Terminal": ["shell", "command line"],
+        "Visual Studio Code": ["editor"],
+        "Voice Memos": ["audio recorder"],
+    ]
 
     /// Called when loading renames a scope's code (the app moves pins along with it).
     static var onKeywordRename: ((String, String) -> Void)?
@@ -188,36 +252,6 @@ struct Config: Codable, Equatable {
     }
 }
 
-/// Remembers what you pick so frequent choices rank higher.
-final class Usage {
-    static let shared = Usage(url: Paths.data.appendingPathComponent("usage.json"))
-    private struct Entry: Codable { var count: Int; var last: Double }
-    private var entries: [String: Entry] = [:]
-    private let url: URL
-    private let io = DispatchQueue(label: "blink.usage")
-
-    init(url: URL) {
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        self.url = url
-        if let d = try? Data(contentsOf: url), let e = try? JSONDecoder().decode([String: Entry].self, from: d) { entries = e }
-    }
-
-    func bonus(_ id: String) -> Int {
-        guard let e = entries[id] else { return 0 }
-        let age = Date().timeIntervalSince1970 - e.last
-        return min(e.count, 30) * 6 + (age < 86_400 ? 40 : age < 604_800 ? 20 : 0)
-    }
-
-    func record(_ id: String) {
-        var e = entries[id] ?? Entry(count: 0, last: 0)
-        e.count += 1
-        e.last = Date().timeIntervalSince1970
-        entries[id] = e
-        let snapshot = entries, url = self.url
-        io.async { try? JSONEncoder().encode(snapshot).write(to: url, options: .atomic) }
-    }
-}
-
 /// Items you pinned: shown when Blink opens, and ranked first when they match what you type.
 final class Pins {
     static let shared = Pins(url: Paths.data.appendingPathComponent("pins.json"))
@@ -234,7 +268,7 @@ final class Pins {
     static func key(for itemID: String) -> String? {
         if itemID.hasPrefix("mes.pin.") { return "mes." + itemID.dropFirst(8) }  // "Reply to …" is the same chat
         if itemID.hasPrefix("mes.new.") { return nil }
-        for prefix in ["app.", "file.", "keyword.", "mes.", "clip."] where itemID.hasPrefix(prefix) { return itemID }
+        for prefix in ["app.", "file.", "settings.", "shortcut.", "system.", "keyword.", "mes.", "clip."] where itemID.hasPrefix(prefix) { return itemID }
         return nil
     }
 

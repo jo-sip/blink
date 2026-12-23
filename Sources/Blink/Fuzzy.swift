@@ -24,6 +24,55 @@ struct Searchable {
     }
 }
 
+/// "Turn Off: Lights" → turn, off, lights.
+func matchWords(_ s: String) -> [[UInt8]] { MessagesProvider.words(s).map { Array($0.utf8) } }
+
+/// Every typed word starts one of `words`. For long names, where skipping letters would match nearly everything.
+func wordsMatch(_ q: [[UInt8]], _ words: [[UInt8]]) -> Bool {
+    q.allSatisfy { t in words.contains { $0.starts(with: t) } }
+}
+
+/// The parts of `title` that `query` matched, for picking out in bold: whole typed words where they appear
+/// (starts of words first), otherwise the scattered letters.
+func matchedRanges(_ query: String, in title: String) -> [NSRange] {
+    let text = title as NSString
+    let options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    func startsWord(_ i: Int) -> Bool {
+        guard i > 0, let before = Unicode.Scalar(text.character(at: i - 1)), let here = Unicode.Scalar(text.character(at: i)) else { return true }
+        return !CharacterSet.alphanumerics.contains(before)
+            || (CharacterSet.uppercaseLetters.contains(here) && CharacterSet.lowercaseLetters.contains(before))
+    }
+    func find(_ word: String) -> NSRange? {
+        var from = 0, anywhere: NSRange?
+        while from < text.length {
+            let r = text.range(of: word, options: options, range: NSRange(location: from, length: text.length - from))
+            if r.location == NSNotFound || r.length == 0 { break }
+            if startsWord(r.location) { return r }
+            anywhere = anywhere ?? r
+            from = r.location + 1
+        }
+        return anywhere
+    }
+    let words = query.split(separator: " ").map(String.init)
+    if let whole = find(words.joined(separator: " ")) { return [whole] }
+    let found = words.compactMap(find)
+    if found.count == words.count { return found }
+    guard words.count == 1 else { return found }
+
+    // "gc" → Google Chrome: letters that start words if that's all of them, else the first that fit.
+    let letters = Array(words[0].lowercased().utf16)
+    let chars = Array(title.lowercased().utf16)
+    guard chars.count == text.length else { return [] }
+    for onlyStarts in [true, false] {
+        var out: [NSRange] = []
+        for i in chars.indices where out.count < letters.count && chars[i] == letters[out.count] && (!onlyStarts || startsWord(i)) {
+            out.append(NSRange(location: i, length: 1))
+        }
+        if out.count == letters.count { return out }
+    }
+    return []
+}
+
 func fuzzyQuery(_ s: String) -> [UInt8] {
     Array(s.lowercased().utf8)
 }

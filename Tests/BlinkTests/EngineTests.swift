@@ -119,4 +119,47 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(got.last?.items.map(\.title), ["invo"])
         XCTAssertFalse(got.contains { $0.items.contains { $0.title.hasPrefix("old") } })
     }
+
+    // MARK: ↩ before the results are in
+
+    /// Types `queries`, presses ↩ straight after the last one, and returns the top row it would act on.
+    private func quickReturn(_ e: Engine, _ queries: [String], then: () -> Void = {}) -> [String?] {
+        var top: String?
+        var acted: [String?] = []
+        e.onUpdate = { items, _ in top = items.first?.title }
+        queries.forEach(e.query)
+        e.whenDrawn { acted.append(top) }
+        then()
+        let done = expectation(description: "settle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        return acted
+    }
+
+    private func slowAndFast(delay: TimeInterval) -> Engine {
+        let apps = FakeProvider(name: "Apps") { q in q.isEmpty ? [] : [item("app.\(q)", "App for \(q)")] }
+        let files = FakeProvider(name: "Files", keyword: "f", isAsync: true, delay: delay) { q in [item("file.\(q)", "File for \(q)")] }
+        return engine([apps, files])
+    }
+
+    func testQuickReturnActsOnWhatWasTypedNotTheOldList() {
+        let e = slowAndFast(delay: 0.05)
+        e.firstDrawWait = 0.25
+        XCTAssertEqual(quickReturn(e, ["sa", "f inv"]), ["File for inv"], "waits for the first draw, then acts once")
+        XCTAssertEqual(quickReturn(e, ["saf"]), ["App for saf"], "nothing slow to wait for")
+    }
+
+    func testQuickReturnNeverActsOnStandInsFromAnOlderSearch() {
+        let e = slowAndFast(delay: 0.15)
+        e.firstDrawWait = 0.02
+        _ = draws(e, for: 0.4) { e.query("f in") }  // leaves results that would stand in for the next search
+        XCTAssertEqual(quickReturn(e, ["f inv"]), ["File for inv"])
+    }
+
+    func testTypingMoreOrClosingDropsAWaitingReturn() {
+        let e = slowAndFast(delay: 0.05)
+        e.firstDrawWait = 0.25
+        XCTAssertEqual(quickReturn(e, ["f inv"], then: { e.query("f invo") }), [])
+        XCTAssertEqual(quickReturn(e, ["f inv"], then: e.cancelWaiting), [])
+    }
 }

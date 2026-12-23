@@ -10,6 +10,8 @@ struct ClipEntry: Codable, Equatable {
     var value: String
     var app: String?
     var date: Date
+    /// The words in an image, once they've been read ("" if there are none).
+    var text: String?
 }
 
 /// Watches the clipboard and keeps a history on disk (~/Library/Application Support/Blink/clipboard.json).
@@ -21,6 +23,8 @@ final class ClipboardHistory {
     private let pasteboard: NSPasteboard
     private var lastChange: Int
     private var timer: Timer?
+    private var switches: NSObjectProtocol?
+    private var offer: ImageOffer?
     private let io = DispatchQueue(label: "blink.clipboard")
     var maxItems: Int
     var ignoreApps: Set<String>
@@ -46,19 +50,35 @@ final class ClipboardHistory {
     }
 
     func start() {
+        if switches == nil {
+            // Look as you leave an app, so a copy is always credited to the app it came from (and ignored if that is).
+            switches = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] n in
+                guard let self, self.timer != nil else { return }
+                self.poll(from: n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+            }
+        }
+        poll()
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        let next = ClipboardHistory.interval(idle: idle)
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+        timer = Timer.scheduledTimer(withTimeInterval: next, repeats: false) { [weak self] _ in self?.start() }
+        timer?.tolerance = next * 0.3  // lets macOS wake up for several things at once
     }
+
+    /// macOS doesn't announce copies, so Blink has to look: often while you're at the Mac, seldom when you're not.
+    static func interval(idle: TimeInterval) -> TimeInterval { idle < 30 ? 0.5 : 2 }
 
     func stop() {
         timer?.invalidate()
         timer = nil
     }
 
-    func poll() {
+    func poll(from app: NSRunningApplication? = nil) {
         guard pasteboard.changeCount != lastChange else { return }
         lastChange = pasteboard.changeCount
-        let app = NSWorkspace.shared.frontmostApplication
+        let app = app ?? NSWorkspace.shared.frontmostApplication
         capture(bundleID: app?.bundleIdentifier, appName: app?.localizedName)
     }
 
@@ -74,12 +94,16 @@ final class ClipboardHistory {
         } else if let text = pasteboard.string(forType: .string),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= ClipboardHistory.maxTextLength {
             add(.text, text, app: appName)
-        } else if let image = NSImage(pasteboard: pasteboard), let tiff = image.tiffRepresentation,
-                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            let id = ClipboardHistory.hash(png)
-            let path = imagesDir.appendingPathComponent(id + ".png")
-            try? png.write(to: path)
-            add(.image, path.path, app: appName, id: id)
+        } else if let raw = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) ?? NSImage(pasteboard: pasteboard)?.tiffRepresentation {
+            // Converting and saving a big screenshot takes a while; typing shouldn't wait for it.
+            let isPNG = raw.starts(with: [0x89, 0x50, 0x4E, 0x47]), date = Date(), dir = imagesDir
+            io.async {
+                guard let png = isPNG ? raw : NSBitmapImageRep(data: raw)?.representation(using: .png, properties: [:]) else { return }
+                let id = ClipboardHistory.hash(png)
+                let path = dir.appendingPathComponent(id + ".png")
+                guard (try? png.write(to: path)) != nil else { return }
+                DispatchQueue.main.async { self.add(.image, path.path, app: appName, id: id, date: date) }
+            }
         }
     }
 
@@ -89,10 +113,45 @@ final class ClipboardHistory {
 
     func add(_ kind: ClipEntry.Kind, _ value: String, app: String?, id: String? = nil, date: Date = Date()) {
         let id = id ?? ClipboardHistory.hash(Data((kind.rawValue + ":" + value).utf8))
+        let known = entries.first { $0.id == id }?.text
         entries.removeAll { $0.id == id }  // copying it again moves it to the top
-        entries.insert(ClipEntry(id: id, kind: kind, value: value, app: app, date: date), at: 0)
+        entries.insert(ClipEntry(id: id, kind: kind, value: value, app: app, date: date, text: known), at: 0)
         trim()
         save()
+        if kind == .image, known == nil { readImages(after: 1) }
+    }
+
+    /// Whether to read the words in images, and how (tests swap this).
+    var readsImages = false { didSet { if readsImages, !oldValue { readImages(after: startDelay) } } }
+    /// Leaves starting up alone.
+    var startDelay: TimeInterval = 10
+    var reader: ([String]) -> [String: String] = ImageText.readInHelper
+    private var reading = false
+    /// Images the reader couldn't manage; not tried again until Blink restarts.
+    private var unreadable = Set<String>()
+
+    /// Reads images that haven't been, newest first, a few at a time in the background.
+    func readImages(after delay: TimeInterval) {
+        guard readsImages, !reading else { return }
+        reading = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let batch = self.entries.filter { $0.kind == .image && $0.text == nil && !self.unreadable.contains($0.id) }.prefix(8)
+            guard self.readsImages, !batch.isEmpty else { self.reading = false; return }
+            let reader = self.reader
+            DispatchQueue.global(qos: .utility).async {
+                let found = reader(batch.map(\.value))
+                DispatchQueue.main.async {
+                    for e in batch {
+                        guard let text = found[e.value] else { self.unreadable.insert(e.id); continue }
+                        if let i = self.entries.firstIndex(where: { $0.id == e.id }) { self.entries[i].text = text }
+                    }
+                    self.save()
+                    self.reading = false
+                    self.readImages(after: 0.5)
+                }
+            }
+        }
     }
 
     func remove(_ id: String) {
@@ -129,7 +188,14 @@ final class ClipboardHistory {
         switch e.kind {
         case .text: pasteboard.setString(e.value, forType: .string)
         case .file: pasteboard.writeObjects([URL(fileURLWithPath: e.value) as NSURL])
-        case .image: if let img = NSImage(contentsOfFile: e.value) { pasteboard.writeObjects([img]) }
+        case .image:
+            guard let png = try? Data(contentsOf: URL(fileURLWithPath: e.value)) else { break }
+            // The saved PNG as it is; TIFF, for the older apps that want it, is only made if one asks.
+            let item = NSPasteboardItem(), tiff = ImageOffer(png: png)
+            item.setData(png, forType: .png)
+            item.setDataProvider(tiff, forTypes: [.tiff])
+            offer = tiff
+            pasteboard.writeObjects([item])
         }
         lastChange = pasteboard.changeCount
         add(e.kind, e.value, app: e.app, id: e.id)  // most recently used goes to the top
@@ -143,6 +209,7 @@ final class ClipboardHistory {
             let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
             Log.write("clipboard: copied; pasting needs Accessibility permission")
+            Toast.show("Copied. Press ⌘V to paste")
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -181,32 +248,71 @@ final class ClipboardProvider: Provider {
         }
     }
 
-    func item(_ e: ClipEntry) -> Item {
+    /// What searching and showing an entry needs, worked out once: entries can be hundreds of thousands of letters.
+    private struct Digest { let title: String; let size: String?; let lower: [UInt8]; let read: Bool }
+    private var digests: [String: Digest] = [:]
+
+    private func digest(_ e: ClipEntry) -> Digest {
+        if let d = digests[e.id], d.read == (e.text != nil) { return d }
+        if digests.count > history.entries.count + 50 { digests = [:] }  // drop deleted ones now and then
+        var title = "", size: String?
+        if e.kind == .text {
+            let lines = e.value.split(whereSeparator: \.isNewline)
+            title = String((lines.first.map(String.init) ?? e.value).trimmingCharacters(in: .whitespaces).prefix(140))
+            if lines.count > 1 { size = "\(lines.count) lines" } else if e.value.count > 140 { size = "\(e.value.count) characters" }
+        }
+        if e.kind == .image { title = ClipboardProvider.headline(e.text ?? "") ?? "Image" }
+        let own = e.kind == .image ? "image\n" + (e.text ?? "") : e.value
+        let d = Digest(title: title, size: size, lower: Array((own + "\n" + (e.app ?? "")).lowercased().utf8), read: e.text != nil)
+        digests[e.id] = d
+        return d
+    }
+
+    static func contains(_ text: [UInt8], _ word: [UInt8]) -> Bool {
+        text.withUnsafeBytes { t in word.withUnsafeBytes { w in memmem(t.baseAddress!, t.count, w.baseAddress!, w.count) != nil } }
+    }
+
+    /// The line of an image's text to show for it: the one with the words you typed, else the first that says something.
+    static func headline(_ text: String, matching words: [String] = []) -> String? {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        func hits(_ l: String) -> Int { words.filter { l.range(of: $0, options: .caseInsensitive) != nil }.count }
+        let best = words.isEmpty ? nil : lines.max { hits($0) < hits($1) }.flatMap { hits($0) > 0 ? $0 : nil }
+        return (best ?? lines.first { $0.filter(\.isLetter).count >= 4 }).map { String($0.prefix(140)) }
+    }
+
+    func item(_ e: ClipEntry) -> Item { item(e, matching: []) }
+
+    func item(_ e: ClipEntry, matching words: [String]) -> Item {
         let title: String
         let icon: Icon
         var details: [String] = [age(e.date)]
         if let app = e.app { details.append(app) }
         switch e.kind {
         case .text:
-            let firstLine = e.value.split(whereSeparator: \.isNewline).first.map(String.init) ?? e.value
-            title = String(firstLine.trimmingCharacters(in: .whitespaces).prefix(140))
+            title = digest(e).title
             icon = .symbol("text.alignleft")
-            let lines = e.value.split(whereSeparator: \.isNewline).count
-            if lines > 1 { details.append("\(lines) lines") } else if e.value.count > 140 { details.append("\(e.value.count) characters") }
+            if let size = digest(e).size { details.append(size) }
         case .file:
             title = (e.value as NSString).lastPathComponent
             icon = .file(e.value)
             details.append(e.value.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
         case .image:
-            title = "Image"
+            title = words.isEmpty ? digest(e).title : ClipboardProvider.headline(e.text ?? "", matching: words) ?? digest(e).title
             icon = .thumbnail(e.value)
+            if title != "Image" { details.append("Image") }
         }
         let history = self.history
         let paste = Action.run { history.paste(e) }
+        let copy = Action.run {
+            history.write(e)
+            Toast.show("Copied")
+        }
+        var actions = [ItemAction("Paste", paste), ItemAction("Copy", copy)]
+        if e.kind == .image, let text = e.text, !text.isEmpty { actions.append(ItemAction("Copy Text", .copy(text))) }
+        actions.append(ItemAction("Delete", .update { history.remove(e.id) }))
         return Item(id: "clip." + e.id, title: title, subtitle: details.joined(separator: " · "), icon: icon,
-                    action: paste, altAction: .run { history.write(e) },
-                    actions: [ItemAction("Paste", paste), ItemAction("Copy", .run { history.write(e) }),
-                              ItemAction("Delete", .update { history.remove(e.id) })])
+                    action: paste, altAction: copy, preview: e.kind == .text ? .text(e.value) : .file(e.value),
+                    actions: actions)
     }
 
     func favorites(_ ids: [String]) -> [Item] {
@@ -214,9 +320,41 @@ final class ClipboardProvider: Provider {
     }
 
     func search(_ query: String) -> [Item] {
-        let words = query.lowercased().split(separator: " ").map(String.init)
-        return history.entries.filter { e in
-            words.isEmpty || words.allSatisfy { e.value.lowercased().contains($0) || (e.app?.lowercased().contains($0) ?? false) }
-        }.prefix(100).map(item)
+        matches(query, limit: 100) { _ in true }
+    }
+
+    fileprivate func matches(_ query: String, limit: Int, where wanted: @escaping (ClipEntry) -> Bool) -> [Item] {
+        let typed = query.lowercased().split(separator: " ").map(String.init)
+        let words = typed.map { Array($0.utf8) }
+        return history.entries.lazy.filter { e in
+            wanted(e) && words.allSatisfy { ClipboardProvider.contains(self.digest(e).lower, $0) }
+        }.prefix(limit).map { item($0, matching: typed) }
+    }
+}
+
+/// Copied images, by the words in them, in every search.
+final class ClipboardImagesProvider: Provider {
+    let name = "Copied images"
+    let isFallback = true
+    private let clipboard: ClipboardProvider
+
+    init(_ clipboard: ClipboardProvider) { self.clipboard = clipboard }
+
+    func search(_ query: String) -> [Item] {
+        guard ContentsProvider.words(query) != nil else { return [] }
+        return clipboard.matches(query, limit: 2) { $0.kind == .image && !($0.text ?? "").isEmpty }.enumerated().map { i, item in
+            var it = item
+            it.subtitle = "Clipboard · " + it.subtitle
+            it.score = 35 - i
+            return it
+        }
+    }
+}
+
+private final class ImageOffer: NSObject, NSPasteboardItemDataProvider {
+    private let png: Data
+    init(png: Data) { self.png = png }
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if let tiff = NSBitmapImageRep(data: png)?.tiffRepresentation { item.setData(tiff, forType: type) }
     }
 }

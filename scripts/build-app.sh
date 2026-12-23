@@ -20,6 +20,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Blink"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp scripts/install.sh "$APP/Contents/Resources/install.sh"  # Check for Updates… runs it
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,7 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSContactsUsageDescription</key><string>Blink shows contact names next to your Messages conversations.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Blink sends your replies through Messages.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Blink sends your replies through Messages, and empties the Trash through Finder when you ask it to.</string>
 </dict>
 </plist>
 PLIST
@@ -73,6 +74,8 @@ codesign --force --sign "${ID:--}" "$APP"
 echo "Built $APP"
 if [ "$1" = "--install" ]; then
     pkill -x Blink 2>/dev/null || true
+    # Wait for it to be gone: macOS refuses to open an app that is still quitting.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Blink >/dev/null || break; sleep 0.3; done
     rm -rf /Applications/Blink.app
     cp -R "$APP" /Applications/Blink.app
     open /Applications/Blink.app

@@ -24,10 +24,39 @@ jobs:
       - name: Test
         run: swift test
 
+      # Signs and notarises when these repository secrets exist (see CONTRIBUTING.md); otherwise the app is ad-hoc signed.
+      - name: Set up Apple signing
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          [ -n "$P12" ] || { echo "No signing secrets; building unsigned."; exit 0; }
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          PASS=$(uuidgen)
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security create-keychain -p "$PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/id.p12" -P "$P12_PASSWORD" -k "$KEYCHAIN" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security default-keychain -s "$KEYCHAIN"
+          xcrun notarytool store-credentials blink --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          echo "SIGNED=1" >> "$GITHUB_ENV"
+
       - name: Build universal app
         run: |
           echo "${GITHUB_REF_NAME#v}" > VERSION
-          UNIVERSAL=1 scripts/build-app.sh
+          if [ -n "$SIGNED" ]; then
+            UNIVERSAL=1 scripts/build-app.sh --release
+            xcrun stapler validate build/Blink.app
+          else
+            UNIVERSAL=1 scripts/build-app.sh
+          fi
           ditto -c -k --keepParent build/Blink.app Blink.zip
           shasum -a 256 Blink.zip | tee Blink.zip.sha256
 

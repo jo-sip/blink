@@ -21,6 +21,10 @@ final class Engine {
     private let placeholderTTL: TimeInterval = 30
     private var pendingJobs = 0
     private var firstDraw: DispatchWorkItem?
+    /// Whether anything has been published for the latest query yet.
+    private var drawn = false
+    /// A key press (↩) waiting for that, see `whenDrawn`.
+    private var waiter: (() -> Void)?
 
     private struct Job {
         let source: String
@@ -57,7 +61,9 @@ final class Engine {
 
     func provider(keyword: String) -> Provider? { providers.first { $0.keyword == keyword } }
 
-    func refresh() {
+    /// The launcher is opening. `front`: path of the app you're in, which helps predict what you want.
+    func refresh(front: String? = nil) {
+        usage.begin(front: front)
         providers.forEach { $0.refresh() }
         // Prefetch the list a provider shows when you type the start of its keyword, so "me" draws in one go.
         for p in providers where p.isAsync && p.expandsOnPrefix {
@@ -83,6 +89,9 @@ final class Engine {
         Job(source: source(p, "search"), base: base, limit: limit, run: { p.search(q) })
     }
 
+    /// Apps, settings and commands whose name fits score at least this; loose matches score well under it.
+    private static let clearFit = 200
+
     private func plan(_ raw: String) -> (items: [Item], jobs: [Job], ordered: Bool) {
         let q = String(raw.drop(while: { $0 == " " }))
         let lower = q.lowercased()
@@ -97,7 +106,11 @@ final class Engine {
 
         var items: [Item] = []
         var jobs: [Job] = []
-        for p in providers where p.keyword == nil { items += p.search(q) }
+        for p in providers where p.keyword == nil && !p.isAsync && !p.isFallback { items += p.search(q) }
+        // A sum, an answer or a web address isn't the name of a file.
+        if items.contains(where: { $0.score >= 3000 }) { items.removeAll { $0.id == FilesRowProvider.id } }
+        let fits = items.contains { $0.score >= Engine.clearFit }
+        if !fits { for p in providers where p.keyword == nil && !p.isAsync && p.isFallback { items += p.search(q) } }
 
         if q.trimmingCharacters(in: .whitespaces).isEmpty {
             for p in providers where p.providesPinned {
@@ -105,6 +118,7 @@ final class Engine {
             }
             // Your pins, in the order you pinned them.
             let ids = pins.ids
+            items += suggestions(besides: ids)
             let pins = self.pins
             if !ids.isEmpty {
                 for p in providers {
@@ -123,8 +137,8 @@ final class Engine {
         }
         if lower.count >= 3 {
             // Slow sources that opted in to ordinary queries rank below real app matches.
-            for p in providers where p.keyword != nil && p.includeInGlobal {
-                jobs.append(Engine.searchJob(p, q, base: 60, limit: p.globalLimit ?? globalLimit))
+            for p in providers where p.includeInGlobal && (p.keyword != nil || p.isAsync) && !(fits && p.isFallback) {
+                jobs.append(Engine.searchJob(p, q, base: p.globalBase, limit: p.globalLimit ?? globalLimit))
             }
         }
         // Keyword rows. An exact short code or keyword goes on top; ↩ or Tab scopes the launcher to it.
@@ -135,11 +149,13 @@ final class Engine {
             let isPrefix = lower.count >= 2 && (kw.hasPrefix(lower) || p.name.lowercased().hasPrefix(lower))
             guard isExact || isPrefix else { continue }
             let expands = p.expandsOnPrefix && isPrefix
+            // A code goes on top, unless you keep picking something else with it. Tab and space reach the scope anyway.
+            let onTop = isExact && !usage.meansSomethingElse(lower, than: "keyword." + kw)
             let code = aliases.first { $0.value == kw }?.key
             let hint = code.map { "“\($0)” or “\(kw)”" } ?? "“\(kw)”"
             items.append(Item(
-                id: "keyword." + kw, title: p.name, subtitle: "Tab or ↩ to search · shortcut \(hint)",
-                icon: p.icon, score: expands ? 5000 : isExact ? 4500 : 40, action: .mode(kw)))
+                id: "keyword." + kw, title: p.name, subtitle: p.codeHint ?? "Tab or ↩ to search · shortcut \(hint)",
+                icon: p.icon, score: expands ? 5000 : onTop ? 4500 : 40, action: .mode(kw)))
             if expands {
                 do {
                     if p.isAsync { jobs.append(Engine.searchJob(p, "", base: 4000)) } else {
@@ -150,6 +166,21 @@ final class Engine {
         }
         return (items, jobs, false)
     }
+
+    /// What you're most likely after before you've typed anything. Only things that are harmless to open by mistake:
+    /// ↩ straight after the hotkey must never put the Mac to sleep or run a shortcut.
+    private func suggestions(besides pinned: [String], limit: Int = 7) -> [Item] {
+        let ids = usage.suggestions().filter { id in
+            ["app.", "file.", "settings."].contains { id.hasPrefix($0) } && !pinned.contains(id)
+        }.prefix(limit * 3)  // some may be gone
+        guard !ids.isEmpty else { return [] }
+        let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+        let found = providers.filter { !$0.isAsync }.flatMap { $0.favorites(Array(ids)) }
+        return Array(found.sorted { order[$0.id, default: .max] < order[$1.id, default: .max] }.prefix(limit))
+    }
+
+    /// Remembers that `item` was picked after typing `query` (empty inside a scope).
+    func picked(_ item: Item, query: String) { usage.record(item.id, query: query) }
 
     private static func rebase(_ items: [Item], _ base: Int?) -> [Item] {
         guard let base else { return items }
@@ -174,13 +205,7 @@ final class Engine {
         guard let key = Pins.key(for: item.id) else { return item }
         var it = item
         if it.actions.isEmpty {
-            let label: String
-            switch it.action {
-            case .mode: label = "Search"
-            case .prompt: label = "Reply"
-            default: label = "Open"
-            }
-            it.actions = [ItemAction(label, it.action)]
+            it.actions = [ItemAction(it.returnLabel ?? "Open", it.action)]
         }
         it.actions.append(ItemAction(pins.contains(key) ? "Unpin" : "Pin", .togglePin(key)))
         return it
@@ -190,12 +215,12 @@ final class Engine {
         rebase(Array(raw.prefix(job.limit ?? Int.max)), job.base)
     }
 
-    private func rank(_ items: [Item], ordered: Bool) -> [Item] {
-        if ordered { return Array(items.prefix(maxResults)).map(withPinAction) }
+    private func rank(_ items: [Item], ordered: Bool, query: String) -> [Item] {
+        if ordered { return Array(items.prefix(max(maxResults, 100))).map(withPinAction) }
         let scored = items.enumerated().map { i, item -> (i: Int, item: Item, s: Int) in
             var bonus = 0
             if item.score >= 0 && item.score < 4000 {
-                bonus = usage.bonus(item.id)
+                bonus = usage.bonus(item.id, query: query, score: item.score)
                 // A pinned item that matches what you typed goes above other matches.
                 if let key = Pins.key(for: item.id), pins.contains(key) { bonus += 300 }
             }
@@ -214,13 +239,27 @@ final class Engine {
 
     private func publish(refinement: Bool) {
         let all = syncItems + sourceOrder.flatMap { sourceItems[$0] ?? [] }
-        onUpdate?(rank(all, ordered: ordered), refinement)
+        onUpdate?(rank(all, ordered: ordered, query: lastQuery), refinement)
+        drawn = true
+        let ready = waiter
+        waiter = nil
+        ready?()
     }
+
+    /// Runs `body` once the list on screen belongs to the latest query: now, or right after its first draw.
+    /// Without this, a quick "saf↩" acts on the results for "sa". Typing more, or `cancelWaiting`, drops it.
+    func whenDrawn(_ body: @escaping () -> Void) {
+        if drawn { body() } else { waiter = body }
+    }
+
+    func cancelWaiting() { waiter = nil }
 
     /// Main thread. Publishes fast results immediately, slow ones as they arrive.
     func query(_ raw: String) {
         lastQuery = raw
         generation += 1
+        drawn = false
+        waiter = nil
         let gen = generation
         let p = plan(raw)
         syncItems = p.items
@@ -246,10 +285,18 @@ final class Engine {
         let draw = DispatchWorkItem { [weak self] in
             guard let self, gen == self.generation else { return }
             self.firstDraw = nil
-            for (source, items) in standIns where self.sourceItems[source] == nil { self.sourceItems[source] = items }
+            // Stand-ins belong to an older query, so a waiting ↩ must not act on them.
+            var standingIn = false
+            if self.waiter == nil {
+                for (source, items) in standIns where self.sourceItems[source] == nil && !items.isEmpty {
+                    self.sourceItems[source] = items
+                    standingIn = true
+                }
+            }
             // Nothing to show yet but results are coming: keep the previous list up rather than flash empty.
             if self.syncItems.isEmpty, self.sourceItems.values.allSatisfy(\.isEmpty) { return }
             self.publish(refinement: false)
+            if standingIn, self.ordered { self.drawn = false }  // a ↩ now waits for the real ones
         }
         firstDraw = draw
         DispatchQueue.main.asyncAfter(deadline: .now() + firstDrawWait, execute: draw)
@@ -285,6 +332,6 @@ final class Engine {
         let p = plan(raw)
         var items = p.items
         for job in p.jobs { items += Engine.shape(job.run(), job) }
-        return rank(items, ordered: p.ordered)
+        return rank(items, ordered: p.ordered, query: raw)
     }
 }

@@ -4,7 +4,7 @@
 # Each scene briefly opens the launcher on screen; don't type while it runs.
 set -e
 cd "$(dirname "$0")/.."
-OUT=docs/screenshots
+OUT="${OUT:-docs/screenshots}"
 mkdir -p "$OUT"
 scripts/build-app.sh >/dev/null
 BIN=build/Blink.app/Contents/MacOS/Blink
@@ -35,6 +35,7 @@ scene hero ""
 scene messages "mode:m"
 scene reply "demo-live" 3.5
 scene search "pho"
+scene actions "actions:pho"
 scene calculator "128 * 3 + 7^2"
 scene clipboard "mode:v"
 

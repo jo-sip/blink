@@ -7,21 +7,26 @@ import UniformTypeIdentifiers
 final class SettingsModel: ObservableObject {
     @Published var config: Config
     @Published var plugins: [(name: String, keyword: String, source: String)] = []
+    let apps: [(name: String, keys: Set<String>)]
     let save: (Config) -> Void
     let suspendHotkeys: (Bool) -> Void
     let clearClipboard: () -> Void
+    let forgetPicks: () -> Void
     let importWorkflow: (URL) -> Bool
     private var bag: AnyCancellable?
     /// Which tab opens first (the debug `--show settings:codes` uses it).
     var initialTab = "general"
 
-    init(config: Config, plugins: [(String, String, String)], save: @escaping (Config) -> Void,
-         suspendHotkeys: @escaping (Bool) -> Void, clearClipboard: @escaping () -> Void, importWorkflow: @escaping (URL) -> Bool) {
+    init(config: Config, plugins: [(String, String, String)],
+         apps: [(name: String, keys: Set<String>)] = [], save: @escaping (Config) -> Void,
+         suspendHotkeys: @escaping (Bool) -> Void, clearClipboard: @escaping () -> Void, forgetPicks: @escaping () -> Void = {}, importWorkflow: @escaping (URL) -> Bool) {
         self.config = config
         self.plugins = plugins
+        self.apps = apps
         self.save = save
         self.suspendHotkeys = suspendHotkeys
         self.clearClipboard = clearClipboard
+        self.forgetPicks = forgetPicks
         self.importWorkflow = importWorkflow
         bag = $config.dropFirst().removeDuplicates().debounce(for: .milliseconds(600), scheduler: RunLoop.main)
             .sink { [weak self] in self?.save($0) }
@@ -31,15 +36,33 @@ final class SettingsModel: ObservableObject {
     func scopeName(_ code: String) -> String {
         if code == config.messagesKeyword { return "Messages (\(code))" }
         if code == config.clipboard.keyword { return "Clipboard (\(code))" }
-        if code == config.files.keyword { return "Files (\(code))" }
+        if code == FilesProvider.scope { return "Files" }
         if let s = config.searches.first(where: { $0.keyword == code }) { return "\(s.name) (\(code))" }
         if let p = plugins.first(where: { $0.keyword == code }) { return "\(p.name) (\(code))" }
         return code
     }
 
+    private func isInstalled(_ app: String) -> Bool {
+        let key = AppsProvider.aliasKey(app)
+        return apps.contains { $0.keys.contains(key) }
+    }
+
+    /// Apps with aliases, A to Z: the ones on this Mac, and the rest (kept in case you install them).
+    var aliasedApps: (installed: [String], missing: [String]) {
+        let names = config.appAliases.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return (names.filter(isInstalled), names.filter { !isInstalled($0) })
+    }
+
+    /// Installed apps you haven't given an alias yet.
+    var appsWithoutAliases: [String] {
+        let taken = Set(config.appAliases.keys.map(AppsProvider.aliasKey))
+        let free = apps.filter { $0.keys.isDisjoint(with: taken) }.map(\.name)
+        return Set(free).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     /// Keywords you can point a short code at.
     var keywords: [String] {
-        var k = [config.messagesKeyword, config.files.keyword, config.clipboard.keyword] + config.searches.map(\.keyword)
+        var k = [config.messagesKeyword, FilesProvider.scope, config.clipboard.keyword] + config.searches.map(\.keyword)
         k += plugins.map(\.keyword)
         return Array(NSOrderedSet(array: k)) as? [String] ?? k
     }
@@ -134,12 +157,15 @@ struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @State private var newCode = ""
     @State private var newTarget = ""
+    @State private var newAliasApp = ""
+    @State private var newAlias = ""
     @State private var tab = ""
 
     var body: some View {
         TabView(selection: Binding(get: { tab.isEmpty ? model.initialTab : tab }, set: { tab = $0 })) {
             general.tabItem { Label("General", systemImage: "gearshape") }.tag("general")
             shortcuts.tabItem { Label("Codes", systemImage: "keyboard") }.tag("codes")
+            aliases.tabItem { Label("Aliases", systemImage: "character.cursor.ibeam") }.tag("aliases")
             searches.tabItem { Label("Searches", systemImage: "magnifyingglass") }.tag("searches")
             places.tabItem { Label("Files", systemImage: "folder") }.tag("files")
             messages.tabItem { Label("Messages", systemImage: "message") }.tag("messages")
@@ -154,8 +180,22 @@ struct SettingsView: View {
         Form {
             LabeledContent("Open Blink") { ShortcutRecorder(spec: $model.config.hotkey, suspend: model.suspendHotkeys) }
             Toggle("Launch at login", isOn: $model.config.launchAtLogin)
+            Toggle("Check GitHub for new versions once a day", isOn: $model.config.checkForUpdates)
             Stepper("Rows shown before scrolling: \(model.config.visibleRows)", value: $model.config.visibleRows, in: 3...15)
             Stepper("Most results per search: \(model.config.maxResults)", value: $model.config.maxResults, in: 10...100, step: 10)
+            Toggle("Find System Settings pages, e.g. “battery health”", isOn: $model.config.systemSettings)
+            Toggle("Find and run your shortcuts from the Shortcuts app", isOn: $model.config.appleShortcuts)
+            Toggle("Find system commands, e.g. “lock”, “dark mode”, “quit safari”", isOn: $model.config.systemCommands)
+            LabeledContent("Blink learns what you pick, on this Mac only") {
+                Button("Forget…") {
+                    let alert = NSAlert()
+                    alert.messageText = "Forget what Blink has learned?"
+                    alert.informativeText = "Results go back to their plain order until it has seen what you pick again. Pins and aliases are kept. This can’t be undone."
+                    alert.addButton(withTitle: "Forget")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn { model.forgetPicks() }
+                }
+            }
             Text("Changes apply as you make them.").font(.caption).foregroundColor(.secondary)
         }
         .formStyle(.grouped)
@@ -175,7 +215,6 @@ struct SettingsView: View {
             Section("Type a code, then Tab or a space, to search just that") {
                 codeRow("Messages", $model.config.messagesKeyword, icon: "message")
                 codeRow("Clipboard", $model.config.clipboard.keyword, icon: "doc.on.clipboard")
-                codeRow("Files", $model.config.files.keyword, icon: "folder")
                 ForEach(model.config.searches.indices, id: \.self) { i in
                     codeRow(model.config.searches[i].name.isEmpty ? "Search" : model.config.searches[i].name,
                             $model.config.searches[i].keyword, icon: "magnifyingglass")
@@ -228,6 +267,47 @@ struct SettingsView: View {
         newTarget = ""
     }
 
+    private var aliases: some View {
+        let apps = model.aliasedApps
+        return Form {
+            Section("Other names to find an app by (comma separated), e.g. “codex” for ChatGPT") {
+                HStack {
+                    Picker("", selection: $newAliasApp) {
+                        Text("Choose an app…").tag("")
+                        ForEach(model.appsWithoutAliases, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    Field("aliases", text: $newAlias, width: 260).onSubmit(addAlias)
+                    Button("Add", action: addAlias)
+                        .disabled(newAlias.trimmingCharacters(in: .whitespaces).isEmpty || newAliasApp.isEmpty)
+                }
+                ForEach(apps.installed, id: \.self, content: aliasRow)
+            }
+            if !apps.missing.isEmpty {
+                Section("Ready for apps you don’t have") { ForEach(apps.missing, id: \.self, content: aliasRow) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func aliasRow(_ app: String) -> some View {
+        HStack {
+            Text(app)
+            Spacer()
+            Field("aliases", text: listBinding(Binding(get: { model.config.appAliases[app] ?? [] },
+                                                       set: { model.config.appAliases[app] = $0 })), width: 260)
+            Button { model.config.appAliases[app] = nil } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+        }
+    }
+
+    private func addAlias() {
+        let list = newAlias.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !newAliasApp.isEmpty, !list.isEmpty else { return }
+        model.config.appAliases[newAliasApp] = list
+        newAliasApp = ""
+        newAlias = ""
+    }
+
     private var searches: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Type the keyword, a space and your search. {query} in the URL is replaced. App is optional, e.g. Google Chrome.")
@@ -258,11 +338,11 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("File search").font(.headline)
-                Text("“\(model.config.files.keyword)” then a space searches inside these folders.").font(.caption).foregroundColor(.secondary)
+                Text("⌘F in Blink searches these folders, and everything beneath them.").font(.caption).foregroundColor(.secondary)
                 FolderList(folders: $model.config.files.scopes)
                 Field("Skip folders named (comma separated)", text: listBinding($model.config.files.excludes))
-                Stepper("Most file results: \(model.config.files.maxResults)", value: $model.config.files.maxResults, in: 5...100, step: 5)
                 Toggle("Also show files in every search", isOn: $model.config.files.includeInDefaultResults)
+                Toggle("Find documents and pictures by the words inside them", isOn: $model.config.files.searchContents)
             }
         }
     }
@@ -282,6 +362,7 @@ struct SettingsView: View {
     private var clipboard: some View {
         Form {
             Toggle("Keep clipboard history", isOn: $model.config.clipboard.enabled)
+            Toggle("Find copied images by the words in them", isOn: $model.config.clipboard.readImages)
             LabeledContent("Open clipboard history") {
                 ShortcutRecorder(spec: $model.config.clipboard.hotkey, suspend: model.suspendHotkeys)
             }

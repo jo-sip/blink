@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 private final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -7,7 +8,7 @@ private final class Panel: NSPanel {
 private final class RowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        Theme.selection.setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 12, yRadius: 12).fill()
     }
 }
@@ -74,7 +75,7 @@ private final class TranscriptView: NSStackView {
             if let status = m.status {
                 let note = NSTextField(labelWithString: status)
                 note.font = .systemFont(ofSize: 11, weight: .medium)
-                note.textColor = m.failed ? .systemRed : .secondaryLabelColor
+                note.textColor = m.failed ? .systemRed : Theme.secondary
                 note.alignment = .right
                 note.translatesAutoresizingMaskIntoConstraints = false
                 addArrangedSubview(note)
@@ -92,10 +93,12 @@ func resolveIcon(_ icon: Icon) -> (image: NSImage?, tint: NSColor?, round: Bool)
         return (nil, nil, false)
     case .file(let path):
         return (IconCache.file(path), nil, false)
+    case .type(let id):
+        return (IconCache.type(id), nil, false)
     case .symbol(let name):
-        return (NSImage(systemSymbolName: name, accessibilityDescription: nil), .secondaryLabelColor, false)
-    case .thumbnail(let path):
-        return (IconCache.thumbnail(path), nil, false)
+        return (NSImage(systemSymbolName: name, accessibilityDescription: nil), Theme.secondary, false)
+    case .thumbnail:  // until the small copy is ready
+        return (NSImage(systemSymbolName: "photo", accessibilityDescription: nil), Theme.secondary, false)
     case .contact(let id):
         if let img = ContactPhotos.shared.image(id) { return (img, nil, true) }
         return (NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: nil), .secondaryLabelColor, false)
@@ -104,16 +107,39 @@ func resolveIcon(_ icon: Icon) -> (image: NSImage?, tint: NSColor?, round: Bool)
 
 enum IconCache {
     private static var files: [String: NSImage] = [:]
-    private static var thumbs: [String: NSImage] = [:]
-    static func thumbnail(_ path: String) -> NSImage? {
-        if let img = thumbs[path] { return img }
-        guard let img = NSImage(contentsOfFile: path) else { return nil }
-        thumbs[path] = img
+    private static let thumbs: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 200
+        return c
+    }()
+    /// A small copy, made off the main thread; nil until it's ready, then `ready` runs. A screenshot takes tens of
+    /// milliseconds to decode and as many megabytes to keep.
+    static func thumbnail(_ path: String, ready: @escaping () -> Void = {}) -> NSImage? {
+        if let img = thumbs.object(forKey: path as NSString) { return img }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+                  let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 96] as CFDictionary) else { return }
+            let img = NSImage(cgImage: small, size: .zero)
+            DispatchQueue.main.async {
+                thumbs.setObject(img, forKey: path as NSString)
+                ready()
+            }
+        }
+        return nil
+    }
+    static func type(_ id: String) -> NSImage {
+        if let img = files["type:" + id] { return img }
+        let img = NSWorkspace.shared.icon(for: UTType(id) ?? .applicationBundle)
+        files["type:" + id] = img
         return img
     }
     static func file(_ path: String) -> NSImage {
         if let img = files[path] { return img }
-        let img = NSWorkspace.shared.icon(forFile: path)
+        // Safari in /Applications is a link into the system; its icon would get an alias arrow.
+        let real = path.hasSuffix(".app") ? URL(fileURLWithPath: path).resolvingSymlinksInPath().path : path
+        let img = NSWorkspace.shared.icon(forFile: real)
         files[path] = img
         return img
     }
@@ -121,8 +147,29 @@ enum IconCache {
 
 /// An image view that can clip to a circle.
 final class IconView: NSImageView {
+    private var waiting: String?
+
     func show(_ icon: Icon) {
-        let r = resolveIcon(icon)
+        waiting = nil
+        if case .thumbnail(let path) = icon {
+            waiting = path
+            if let img = IconCache.thumbnail(path, ready: { [weak self] in
+                if self?.waiting == path { self?.show(icon) }  // unless the row shows something else by now
+            }) { return set((img, nil, false), symbol: false) }
+        }
+        var symbol = false
+        switch icon {
+        case .thumbnail: symbol = true
+        case .symbol(let name): symbol = !name.hasPrefix("person")  // stands in for a photo, so as big as one
+        default: break
+        }
+        set(resolveIcon(icon), symbol: symbol)
+    }
+
+    private func set(_ r: (image: NSImage?, tint: NSColor?, round: Bool), symbol: Bool) {
+        // Symbols are line drawings: at the full size of an app icon they look heavy.
+        symbolConfiguration = symbol ? .init(pointSize: 19, weight: .regular) : nil
+        imageScaling = symbol ? .scaleNone : .scaleProportionallyUpOrDown
         image = r.image
         contentTintColor = r.tint
         wantsLayer = true
@@ -134,58 +181,6 @@ final class IconView: NSImageView {
         super.layout()
         if layer?.masksToBounds == true { layer?.cornerRadius = min(bounds.width, bounds.height) / 2 }
     }
-}
-
-/// One ⌘-number action on a row. Hover highlights it, a click runs it; the focused one is filled in.
-private final class Chip: NSView {
-    private let label = NSTextField(labelWithString: "")
-    private let index: Int
-    private let title: String
-    var onHover: ((Int?) -> Void)?
-    var onClick: ((Int) -> Void)?
-
-    init(index: Int, title: String) {
-        self.index = index
-        self.title = title
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-        ])
-        setFocused(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setFocused(_ focused: Bool) {
-        layer?.backgroundColor = focused ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor
-        let text = NSMutableAttributedString(string: "⌘\(index + 1) ", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: focused ? NSColor.white.withAlphaComponent(0.75) : NSColor.tertiaryLabelColor])
-        text.append(NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: focused ? .semibold : .regular),
-            .foregroundColor: focused ? NSColor.white : NSColor.secondaryLabelColor]))
-        label.attributedStringValue = text
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                       owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) { onHover?(index) }
-    override func mouseExited(with event: NSEvent) { onHover?(nil) }
-    override func mouseDown(with event: NSEvent) { onClick?(index) }
-    // Don't let the label swallow clicks meant for the chip.
-    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
 }
 
 /// Rounded label that centres its text optically (on the cap height, not the line box).
@@ -228,15 +223,18 @@ final class Pill: NSView {
             image.draw(in: NSRect(x: pad - 3, y: (bounds.height - side) / 2, width: side, height: side))
             textX = pad - 3 + side + 6
         }
-        // draw(at:) places the line box's bottom-left; lift it so the cap height sits in the middle.
-        let y = bounds.midY - font.capHeight / 2 + font.descender
-        (text as NSString).draw(at: NSPoint(x: textX, y: y.rounded()), withAttributes: attrs)
+        Theme.draw(text, font: font, color: textColor, x: textX, midY: bounds.midY)
     }
 }
 
 /// Table that highlights the row under the mouse as it moves.
 private final class HoverTableView: NSTableView {
     var onHover: ((Int) -> Void)?
+    var onRightClick: ((Int) -> Void)?
+    override func rightMouseDown(with event: NSEvent) {
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        if r >= 0 { onRightClick?(r) }
+    }
     private var hoverArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -268,45 +266,43 @@ private final class ItemCell: NSTableCellView {
     private let subtitle = NSTextField(labelWithString: "")
     private let badge = Pill(font: .systemFont(ofSize: 11, weight: .bold), height: 18, pad: 6)
     private let pinMark = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned") ?? NSImage())
-    private let chips = NSStackView()
-    private var actionTitles: [String] = []
-    private var shownState: (on: Bool, focus: Int?)?
+    let hint = KeyHint()
+    private var parts: [KeyHint.Part] = []
+    private var alwaysHint = false
+    private var shortcut: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        title.font = .systemFont(ofSize: 15, weight: .medium)
         title.lineBreakMode = .byTruncatingTail
-        subtitle.font = .systemFont(ofSize: 11)
-        subtitle.textColor = .secondaryLabelColor
+        subtitle.font = .systemFont(ofSize: 12)
+        subtitle.textColor = Theme.secondary
         subtitle.lineBreakMode = .byTruncatingTail
-        chips.orientation = .horizontal
-        chips.spacing = 4
-        chips.isHidden = true
-        chips.setHuggingPriority(.required, for: .horizontal)
         iconView.imageScaling = .scaleProportionallyUpOrDown
 
         let text = NSStackView(views: [title, subtitle])
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 1
-        pinMark.contentTintColor = .tertiaryLabelColor
+        pinMark.contentTintColor = Theme.hint
         pinMark.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-        let right = NSStackView(views: [chips, pinMark, badge])
+        let right = NSStackView(views: [hint, pinMark, badge])
         right.orientation = .horizontal
-        right.spacing = 10
+        right.spacing = 12
         right.alignment = .centerY
         right.setHuggingPriority(.required, for: .horizontal)
         for v in [iconView, text, right] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        // VoiceOver reads the row as one thing.
+        for v in [iconView, title, subtitle, pinMark, badge] as [NSView] { v.setAccessibilityElement(false) }
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 28),
-            iconView.heightAnchor.constraint(equalToConstant: 28),
+            iconView.widthAnchor.constraint(equalToConstant: 30),
+            iconView.heightAnchor.constraint(equalToConstant: 30),
             text.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
             text.centerYAnchor.constraint(equalTo: centerYAnchor),
             text.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -12),
@@ -317,38 +313,35 @@ private final class ItemCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The ⌘-number actions only show on the highlighted row.
-    var onChipHover: ((Int?) -> Void)?
-    var onChipClick: ((Int) -> Void)?
-
-    func setHighlighted(_ on: Bool, focus: Int? = nil) {
-        if let shown = shownState, shown.on == on, shown.focus == focus { return }
-        let rebuild = shownState == nil || chips.arrangedSubviews.count != actionTitles.count
-        shownState = (on, focus)
-        chips.isHidden = !on || actionTitles.isEmpty
-        if rebuild {
-            // Built once per row; focus changes only restyle, so hovering doesn't recreate what's under the mouse.
-            chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            for (i, t) in actionTitles.enumerated() {
-                let chip = Chip(index: i, title: t)
-                chip.onHover = { [weak self] i in self?.onChipHover?(i) }
-                chip.onClick = { [weak self] i in self?.onChipClick?(i) }
-                chips.addArrangedSubview(chip)
-            }
-        }
-        for case let (i, chip as Chip) in chips.arrangedSubviews.enumerated() { chip.setFocused(on && i == focus) }
+    /// `on`: this is the row ↩ acts on, so say what it does.
+    func setHighlighted(_ on: Bool) {
+        hint.parts = on || alwaysHint ? parts : shortcut.map { [.init(label: "", key: $0)] } ?? []
+        hint.isHidden = hint.parts.isEmpty
     }
 
-    func configure(_ item: Item) {
-        title.stringValue = item.title
+    /// `query`: typed text to pick out in the title. `number`: its ⌘-number, in a list of actions.
+    func configure(_ item: Item, query: String, number: Int? = nil) {
+        let plain = NSFont.systemFont(ofSize: 15, weight: query.isEmpty ? .medium : .regular)
+        let text = NSMutableAttributedString(string: item.title, attributes: [.font: plain, .foregroundColor: Theme.text])
+        for r in matchedRanges(query, in: item.title) { text.addAttribute(.font, value: NSFont.systemFont(ofSize: 15, weight: .bold), range: r) }
+        title.attributedStringValue = text
         subtitle.stringValue = item.subtitle
         subtitle.isHidden = item.subtitle.isEmpty
         pinMark.isHidden = !(Pins.key(for: item.id).map(Pins.shared.contains) ?? false)
         badge.text = item.badge ?? ""
         badge.isHidden = item.badge == nil
-        actionTitles = item.actions.count >= 2 ? item.actions.prefix(9).map(\.title) : []
-        shownState = nil
+        alwaysHint = number != nil
+        if let number {
+            parts = [.init(label: "", key: "⌘\(number)")]
+        } else {
+            parts = item.returnLabel.map { [.init(label: $0, key: "↩")] } ?? []
+            if item.actions.count > 1 { parts.append(.init(label: "Actions", key: "⌘K")) }
+        }
+        shortcut = item.shortcut
         iconView.show(item.icon)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(item.spoken)
     }
 }
 
@@ -378,8 +371,10 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     /// Scoped search, e.g. Messages after "m" + Tab. Holds the provider keyword.
     private var mode: String?
     private var savedMode: String?
-    /// Which ⌘-number action of the highlighted row Tab has moved onto (nil: the row itself).
-    private var actionFocus: Int?
+    /// Where esc goes back to from a search in files.
+    private var cameFrom: (mode: String?, query: String)?
+    /// The row whose actions are listed (⌘K), and what to go back to.
+    private var acting: (item: Item, query: String)?
     var onOpenSettings: (() -> Void)?
     private var keyMonitor: Any?
     private var spaceObserver: NSObjectProtocol?
@@ -391,6 +386,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     private var history: [ContextMessage] = []
     private var shownTranscript: [ContextMessage] = []
     private var liveTimer: Timer?
+
+    private let preview = PreviewPanel()
 
     private let width: CGFloat = 720
     private let barHeight: CGFloat = 60
@@ -437,6 +434,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
                 let g = NSGlassEffectView()
                 g.style = .regular
                 g.cornerRadius = radius
+                g.tintColor = Theme.tint
+                glassViews.append(g)
                 let inner = NSView()
                 g.contentView = inner
                 g.translatesAutoresizingMaskIntoConstraints = false
@@ -453,8 +452,15 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             v.layer?.masksToBounds = true
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
+            let tint = NSBox()
+            tint.boxType = .custom
+            tint.borderWidth = 0
+            tint.fillColor = Theme.tint
+            tint.autoresizingMask = [.width, .height]
+            v.addSubview(tint)
             return (v, v)
         }
+        var glassViews: [NSView] = []
         let (barGlass, bg) = glass(radius: 22)
         let (listGlass, list) = glass(radius: 18)
         listPanel = listGlass
@@ -464,7 +470,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 24, weight: .light)
-        field.placeholderString = "Search…"
+        field.textColor = Theme.text
+        setPlaceholder("Search…")
         field.delegate = self
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -502,9 +509,16 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         table.onHover = { [weak self] row in
             guard let self, row != self.table.selectedRow, row < self.items.count else { return }
             self.userMoved = true
-            self.actionFocus = nil
             self.table.selectRowIndexes([row], byExtendingSelection: false)
         }
+
+        table.onRightClick = { [weak self] row in
+            guard let self, self.acting == nil, row < self.items.count else { return }
+            self.table.selectRowIndexes([row], byExtendingSelection: false)
+            self.openActions()
+        }
+        table.setAccessibilityLabel("Results")
+        field.setAccessibilityLabel("Search")
 
         scroll.documentView = table
         scroll.drawsBackground = false
@@ -540,7 +554,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         ])
 
         engine.onUpdate = { [weak self] found, refinement in
-            guard let self, self.prompt == nil else { return }
+            guard let self, self.prompt == nil, self.acting == nil else { return }
             self.setItems(found, refinement: refinement)
         }
 
@@ -559,6 +573,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
         panel.orderOut(nil)
+        preview.hide()
     }
 
     // MARK: Show / hide
@@ -567,7 +582,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
 
     /// Provider data changed underneath an open launcher.
     func dataChanged() {
-        if isVisible, prompt == nil { engine.requery() }
+        if isVisible, prompt == nil, acting == nil { engine.requery() }
     }
 
     /// Open on another Space counts as closed, so the hotkey brings it here rather than hiding it.
@@ -608,16 +623,20 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         wantsOpen = true
         pendingHide?.cancel()
         userMoved = false
-        actionFocus = nil
         table.resetHover()
         signature = ""
         prompt = nil
+        acting = nil
         mode = nil
+        cameFrom = nil
         promptToken += 1
         transcript.isHidden = true
         updatePill()
         field.stringValue = ""
-        engine.refresh()
+        // Last time's rows would otherwise show until the first results arrive. (Not in hide(): a desktop swipe
+        // can close the launcher and bring it straight back as it was.)
+        setItems([])
+        engine.refresh(front: NSWorkspace.shared.frontmostApplication?.bundleURL?.path)
         runQuery()
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let vf = screen?.visibleFrame {
@@ -625,24 +644,28 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             panel.setFrameOrigin(NSPoint(x: vf.midX - panel.frame.width / 2, y: top + margin - panel.frame.height))
         }
         placeBackdrop()
+        rejoinActiveSpace()
         panel.makeKeyAndOrderFront(nil)
-        pullToActiveSpace()
         panel.makeFirstResponder(field)
     }
 
     private static let spaces: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-    /// macOS sometimes drops the panel from a Space (seen on fullscreen apps after Blink has run a while), even
-    /// though it should join every Space, and then it opens where you can't see it. Changing the collection
-    /// behaviour doesn't put it back; ordering it in with .moveToActiveSpace does. That has to stay set while it's
-    /// open (switching straight back undoes the move), so hide() restores joining every Space.
-    private func pullToActiveSpace() {
-        guard panel.isVisible, !panel.isOnActiveSpace else { return }
-        Log.write("launcher opened off the current Space; moving it here")
-        panel.orderOut(nil)
+    /// macOS sometimes drops the panel from a fullscreen Space even though it should join every Space. It would then
+    /// open where you can't see it, but still take the keyboard. Changing the collection behaviour doesn't put it
+    /// back; ordering it in with .moveToActiveSpace does. That has to stay set while it's open (switching straight
+    /// back undoes the move), so hide() restores joining every Space. Call this just before ordering the panel in.
+    private func rejoinActiveSpace() {
+        guard panel.windowNumber > 0, !panel.isOnActiveSpace else { return }
+        Log.write("launcher wasn’t on the current Space; moving it here")
+        if panel.isVisible { panel.orderOut(nil) }
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.makeKeyAndOrderFront(nil)
-        if !panel.isOnActiveSpace { Log.write("launcher is still off the current Space") }
+        // The move takes a few milliseconds to register, so checking straight away would always say it failed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.panel.isVisible, !self.panel.isOnActiveSpace,
+                  Date().timeIntervalSince(self.lastSpaceChange) > 0.25 else { return }
+            Log.write("launcher is still off the current Space")
+        }
     }
 
     func show(query: String) {
@@ -653,6 +676,11 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     private let debug = ProcessInfo.processInfo.environment["BLINK_DEBUG"] != nil
     private func debugLog(_ s: String) {
         if debug { FileHandle.standardError.write("[\(field.stringValue)] \(s)\n".data(using: .utf8)!) }
+    }
+
+    func showFiles(_ query: String) {
+        show(query: "")
+        search(query, in: FilesProvider.scope)
     }
 
     /// Debug aid: opens straight into a scope, as if its short code and Tab were typed.
@@ -674,6 +702,18 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         }
     }
 
+    /// Debug aid: searches, then lists the top row's actions.
+    func demoActions(_ query: String) {
+        show(query: query)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.openActions() }
+    }
+
+    /// Debug aid: searches in a scope, then previews the top row.
+    func demoPreview(_ keyword: String) {
+        showMode(keyword)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.showPreview() }
+    }
+
     /// Debug aid: a pinned reply row above the usual results, for checking layout.
     func demoPinned() {
         show()
@@ -683,10 +723,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         pin.actions = [ItemAction("Reply", pin.action), ItemAction("Open in Messages", .none), ItemAction("Contact Card", .none)]
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             self.setItems([pin] + self.items.filter { !$0.pinned })
-            self.userMoved = true
-            self.table.selectRowIndexes([0], byExtendingSelection: false)
-            self.tab(backward: false)
-            self.tab(backward: false)
+            self.openActions()
         }
     }
 
@@ -726,6 +763,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
 
     func hide() {
         stopLive()
+        engine.cancelWaiting()
+        preview.hide()
         wantsOpen = false
         pendingHide?.cancel()
         pendingHide = nil
@@ -736,9 +775,9 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     /// Take keyboard focus back without disturbing what has been typed.
     private func refocus() {
         wantsOpen = true
+        rejoinActiveSpace()
         panel.orderFrontRegardless()
         panel.makeKey()
-        pullToActiveSpace()
         if field.currentEditor() == nil {
             panel.makeFirstResponder(field)
             let end = (field.stringValue as NSString).length
@@ -767,7 +806,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
 
     /// Clicking elsewhere closes the launcher, but a desktop swipe shouldn't, so wait briefly to tell them apart.
     func windowDidResignKey(_ notification: Notification) {
-        guard wantsOpen else { return }
+        guard wantsOpen, backdrop == nil else { return }  // screenshots: stay open whatever else is clicked
         pendingHide?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.wantsOpen, !self.panel.isKeyWindow else { return }
@@ -791,10 +830,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         debugLog("draw \(new.count) rows\(refinement ? " (refinement)" : ""), top matches text: \(new.first.map { $0.title.lowercased().contains(field.stringValue.lowercased()) } ?? false)")
 
         let previous = table.selectedRow >= 0 && table.selectedRow < items.count ? items[table.selectedRow].id : nil
-        let keptFocus = actionFocus
-        actionFocus = nil
         items = new
-        table.reloadData()
+        updateRows()
         if items.isEmpty {
         } else if prompt == nil, field.stringValue.isEmpty, items[0].pinned, !userMoved {
             // Pinned replies wait for ↓ (or ↩), so typing still searches.
@@ -808,7 +845,6 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             table.selectRowIndexes([row], byExtendingSelection: false)
             table.scrollRowToVisible(row)
         } else if refinement, userMoved, let id = previous, let row = items.firstIndex(where: { $0.id == id }) {
-            actionFocus = keptFocus
             table.selectRowIndexes([row], byExtendingSelection: false)
             refreshHighlights()
         } else {
@@ -818,6 +854,40 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         }
         debugLog("selected row \(table.selectedRow), field empty \(field.stringValue.isEmpty), first pinned \(items.first?.pinned ?? false), moved \(userMoved)")
         resize()
+        if preview.isVisible { showPreview() }
+        speakSoon()
+    }
+
+    /// VoiceOver keeps reading the search field, so say what the results are once typing pauses.
+    private var speech: DispatchWorkItem?
+    private func speakSoon(after delay: TimeInterval = 0.4) {
+        speech?.cancel()
+        guard NSWorkspace.shared.isVoiceOverEnabled, isVisible || wantsOpen, prompt == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isVisible, self.prompt == nil else { return }
+            announce(Launcher.spoken(self.items, row: self.actionRow))
+        }
+        speech = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    static func spoken(_ items: [Item], row: Int?) -> String {
+        guard !items.isEmpty else { return "No results" }
+        guard let row, row < items.count else { return items.count == 1 ? "1 result" : "\(items.count) results" }
+        let does = items[row].returnLabel.map { ". Return: \($0)" } ?? ""
+        return "\(items[row].spoken), \(row + 1) of \(items.count)\(does)"
+    }
+
+    /// Shows `items` in the rows already on screen. reloadData() would rebuild every row's views, which takes
+    /// tens of milliseconds, on every keystroke.
+    private func updateRows() {
+        if table.numberOfRows != items.count { table.noteNumberOfRowsChanged() }
+        let query = field.stringValue
+        table.enumerateAvailableRowViews { _, row in
+            guard row < self.items.count else { return }
+            (self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ItemCell)?.configure(self.items[row], query: query, number: self.number(row))
+        }
+        refreshHighlights()
     }
 
     /// Fits the panel to its content, keeping the top edge where it is.
@@ -831,11 +901,25 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         listPanel.isHidden = listHeight == 0
         let height = barHeight + (listHeight > 0 ? gap + listHeight : 0) + margin * 2
         var f = panel.frame
-        f.origin.y += f.height - height
+        f.origin.y = f.maxY - height
         f.size.height = height
-        panel.setFrame(f, display: true)
+        guard f != targetFrame || f != panel.frame else { return }
+        targetFrame = f
+        // More rows show at once. Fewer let the edge glide up, except while you type fast: every frame costs work.
+        let now = ProcessInfo.processInfo.systemUptime
+        let glide = panel.isVisible && f.height < panel.frame.height - 1 && now - lastResize > 0.3 && !Theme.reduceMotion
+        lastResize = now
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = glide ? 0.1 : 0
+            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            if glide { panel.animator().setFrame(f, display: true) } else { panel.setFrame(f, display: true) }
+        }
         panel.invalidateShadow()
     }
+
+    /// Where the panel is, or is gliding to.
+    private var targetFrame = NSRect.zero
+    private var lastResize: TimeInterval = 0
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
@@ -846,38 +930,54 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             c.identifier = id
             return c
         }()
-        cell.configure(items[row])
-        cell.onChipHover = { [weak self] index in
-            guard let self, row == self.table.selectedRow, index != self.actionFocus else { return }
-            self.actionFocus = index
-            self.refreshHighlights()
+        cell.configure(items[row], query: field.stringValue, number: number(row))
+        cell.hint.onClick = { [weak self, weak cell] part in
+            guard let self, let cell else { return }
+            let row = self.table.row(for: cell)
+            guard row >= 0, row < self.items.count else { return }
+            self.table.selectRowIndexes([row], byExtendingSelection: false)
+            if part == 0 { self.activateRow(alt: false) } else { self.openActions() }
         }
-        cell.onChipClick = { [weak self] index in
-            guard let self, row < self.items.count, index < self.items[row].actions.count else { return }
-            self.perform(self.items[row].actions[index].action, for: self.items[row])
-        }
-        cell.setHighlighted(row == tableView.selectedRow, focus: row == tableView.selectedRow ? actionFocus : nil)
+        cell.setHighlighted(row == actionRow)
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         refreshHighlights()
+        if preview.isVisible { showPreview() }
+    }
+
+    private func showPreview() {
+        guard prompt == nil, let item = acting?.item ?? actionRow.map({ items[$0] }), let screen = panel.screen?.visibleFrame else { return preview.hide() }
+        preview.show(item.preview, beside: targetFrame.insetBy(dx: margin, dy: margin), on: screen)
+    }
+
+    /// The ⌘-number of a row in a list of actions.
+    private func number(_ row: Int) -> Int? {
+        acting.flatMap { a in Int(items[row].id.dropFirst(7)).flatMap { $0 < 9 && a.item.actions.count > $0 ? $0 + 1 : nil } }
     }
 
     private func refreshHighlights() {
-        let selected = table.selectedRow
+        let selected = actionRow
         table.enumerateAvailableRowViews { _, row in
             (self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ItemCell)?
-                .setHighlighted(row == selected, focus: row == selected ? self.actionFocus : nil)
+                .setHighlighted(row == selected)
         }
     }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RowView() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("row")
+        if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? RowView { return reused }
+        let v = RowView()
+        v.identifier = id
+        return v
+    }
 
     func controlTextDidChange(_ obj: Notification) {
-        if prompt == nil {
+        if acting != nil {
+            listActions()
+        } else if prompt == nil {
             userMoved = false
-            actionFocus = nil
             runQuery()
         }
     }
@@ -888,8 +988,12 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return false }
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch Int(e.keyCode) {
-        case 124 where stepAction(1): return true                 // → onto the next action
-        case 123 where stepAction(-1): return true                // ← back
+        case 124 where mods.isDisjoint(with: [.shift, .command, .option, .control]) && caretAtEnd && acting == nil && openActions():
+            return true                                          // → lists the row's actions
+        case 123 where acting != nil && field.stringValue.isEmpty: closeActions(); return true  // ← back
+        case 40 where mods == .command:                          // ⌘K opens and closes them
+            if acting != nil { closeActions() } else { engine.whenDrawn { [weak self] in self?.openActions() } }
+            return true
         case 125: move(1); return true                           // down
         case 126: move(-1); return true                          // up
         case 45 where mods == .control: move(1); return true     // ctrl+n
@@ -897,14 +1001,26 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         case 36, 76: activate(alt: mods.contains(.command)); return true
         case 48: tab(backward: mods.contains(.shift)); return true  // tab / shift-tab
         case 53: escape(); return true
+        case 51 where acting != nil && field.stringValue.isEmpty: closeActions(); return true
         case 51 where prompt == nil && mode != nil && field.stringValue.isEmpty && mods.isDisjoint(with: [.command, .option]):
             exitMode(); return true                              // backspace on empty leaves the scope
+        case 3 where mods == .command:                           // ⌘F: the same words in your files, and back
+            guard prompt == nil else { return true }
+            if acting != nil { closeActions(redraw: false) }
+            if mode == FilesProvider.scope { goBack() } else { search(field.stringValue, in: FilesProvider.scope) }
+            return true
         case 43 where mods == .command:                          // ⌘, settings
             onOpenSettings?()
             return true
+        case 16 where mods == .command:                          // ⌘Y previews the row
+            if preview.isVisible { preview.hide() } else { engine.whenDrawn { [weak self] in self?.showPreview() } }
+            return true
         case 35 where mods == .command:                          // ⌘P pins or unpins the row
-            if prompt == nil, let row = actionRow, let key = Pins.key(for: items[row].id) {
-                perform(.togglePin(key), for: items[row])
+            if prompt == nil {
+                engine.whenDrawn { [weak self] in
+                    guard let self, let item = self.acting?.item ?? self.actionRow.map({ self.items[$0] }), let key = Pins.key(for: item.id) else { return }
+                    self.perform(.togglePin(key), for: item)
+                }
             }
             return true
         case 18...29 where mods == .command:                     // ⌘1…⌘9
@@ -915,7 +1031,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             return false
         default:
             // On a highlighted pinned reply, typing starts the reply rather than a search.
-            if prompt == nil, field.stringValue.isEmpty, mods.isDisjoint(with: [.command, .control]),
+            if prompt == nil, acting == nil, field.stringValue.isEmpty, mods.isDisjoint(with: [.command, .control]),
                table.selectedRow >= 0, table.selectedRow < items.count, items[table.selectedRow].pinned,
                case .prompt(let p) = items[table.selectedRow].action,
                let chars = e.characters, !chars.isEmpty,
@@ -929,11 +1045,11 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     private func move(_ delta: Int) {
         guard !items.isEmpty else { return }
         userMoved = true
-        actionFocus = nil
         let current = table.selectedRow
         let row = current < 0 ? (delta > 0 ? 0 : items.count - 1) : (current + delta + items.count) % items.count
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
+        speakSoon(after: 0.05)
     }
 
     private func setQuery(_ text: String) {
@@ -948,13 +1064,22 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         engine.query(mode.map { $0 + " " + field.stringValue } ?? field.stringValue)
     }
 
+    private func setPlaceholder(_ text: String) {
+        field.placeholderAttributedString = Theme.placeholder(text, font: field.font)
+        field.setAccessibilityLabel(text)
+    }
+
     /// Left of the field: a picture for the scope or person when there is one, otherwise a name pill.
     private func updatePill() {
         scopeIcon.isHidden = true
         modeLabel.isHidden = true
         modeLabel.image = nil
-        if let p = prompt {
-            field.placeholderString = p.placeholder
+        if let item = acting?.item {
+            setPlaceholder("Actions for \(item.title)…")
+            scopeIcon.show(item.icon)
+            scopeIcon.isHidden = false
+        } else if let p = prompt {
+            setPlaceholder(p.placeholder)
             if case .contact(let id) = p.icon, ContactPhotos.shared.has(id) {
                 scopeIcon.show(p.icon)
                 scopeIcon.isHidden = false
@@ -964,93 +1089,119 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
                 modeLabel.isHidden = false
             }
         } else if let kw = mode, let provider = engine.provider(keyword: kw) {
-            field.placeholderString = "Search \(provider.name)…"
+            setPlaceholder("Search \(provider.name)…")
             scopeIcon.show(provider.icon)
             scopeIcon.isHidden = false
         } else {
-            field.placeholderString = "Search…"
+            setPlaceholder("Search…")
         }
     }
 
     private func enterMode(_ keyword: String) {
         guard engine.provider(keyword: keyword) != nil else { return }
+        cameFrom = nil
         mode = keyword
+        field.stringValue = ""
         updatePill()
         setQuery("")
     }
 
+    /// Takes `text` to a scope. Esc brings back what was there.
+    private func search(_ text: String, in keyword: String) {
+        guard engine.provider(keyword: keyword) != nil, mode != keyword else { return }
+        cameFrom = (mode, field.stringValue)
+        engine.cancelWaiting()
+        engine.invalidate()  // nothing from an earlier search in there
+        mode = keyword
+        field.stringValue = ""
+        updatePill()
+        setQuery(text)
+    }
+
+    private func goBack() {
+        guard let from = cameFrom else { return exitMode() }
+        cameFrom = nil
+        mode = from.mode
+        field.stringValue = ""
+        updatePill()
+        setQuery(from.query)
+    }
+
     private func exitMode() {
+        cameFrom = nil
         mode = nil
         updatePill()
         setQuery("")
     }
 
-    /// → and ← walk the highlighted row's actions, but only when the caret is at the end of the text
-    /// (so mid-word arrows still move the caret). Returns false to let the key through.
-    private func stepAction(_ delta: Int) -> Bool {
-        guard prompt == nil, table.selectedRow >= 0, table.selectedRow < items.count else { return false }
-        let count = items[table.selectedRow].actions.count >= 2 ? min(items[table.selectedRow].actions.count, 9) : 0
-        guard count > 0 else { return false }
-        if delta > 0 {
-            let length = (field.stringValue as NSString).length
-            guard let r = field.currentEditor()?.selectedRange, r.length == 0, r.location == length else { return false }
-            actionFocus = min((actionFocus ?? -1) + 1, count - 1)
-        } else {
-            guard let f = actionFocus else { return false }
-            actionFocus = f > 0 ? f - 1 : nil
-        }
-        userMoved = true
-        refreshHighlights()
+    private var caretAtEnd: Bool {
+        guard let r = field.currentEditor()?.selectedRange else { return false }
+        return r.length == 0 && r.location == (field.stringValue as NSString).length
+    }
+
+    /// Lists everything the highlighted row can do, to pick from or search. Returns false if there's no choice.
+    @discardableResult
+    private func openActions() -> Bool {
+        guard prompt == nil, acting == nil, let row = actionRow, items[row].actions.count > 1 else { return false }
+        engine.cancelWaiting()
+        acting = (items[row], field.stringValue)
+        field.stringValue = ""  // first: a new hint only shows in an empty field
+        updatePill()
+        listActions()
         return true
     }
 
-    /// Tab walks the highlighted row's actions (⌘1, ⌘2, …) and then moves to the next row; ↩ runs whatever
-    /// is focused. Rows that lead somewhere (a scope like "Messages") are entered instead.
+    private func listActions() {
+        guard let item = acting?.item else { return }
+        let words = matchWords(field.stringValue)
+        userMoved = true
+        reselectID = nil
+        table.deselectAll(nil)
+        setItems(item.actions.enumerated().filter { wordsMatch(words, matchWords($1.title)) }.map { i, a in
+            Item(id: "action.\(i)", title: a.title, icon: .symbol(a.symbol), action: a.action)
+        })
+    }
+
+    /// Back to the results, with the same row highlighted.
+    private func closeActions(redraw: Bool = true) {
+        guard let was = acting else { return }
+        acting = nil
+        updatePill()
+        field.stringValue = was.query
+        field.currentEditor()?.selectedRange = NSRange(location: (was.query as NSString).length, length: 0)
+        reselectID = was.item.id
+        signature = ""
+        if redraw { runQuery() }
+    }
+
+    /// Tab opens the highlighted row's actions, then moves down them; ↩ runs one. Rows that lead somewhere
+    /// (a scope like "Messages") are entered instead.
     private func tab(backward: Bool) {
         guard prompt == nil, !items.isEmpty else { return }
-        if !backward, mode == nil, !userMoved, actionFocus == nil,
-           let p = engine.modeProvider(for: field.stringValue), let kw = p.keyword {
+        if acting != nil || backward {
+            move(backward ? -1 : 1)
+            return
+        }
+        if mode == nil, !userMoved, let kw = engine.modeProvider(for: field.stringValue)?.keyword {
             enterMode(kw)  // a typed short code: "m" → Messages
             return
         }
-        guard table.selectedRow >= 0, table.selectedRow < items.count else {
-            move(backward ? -1 : 1)  // nothing highlighted yet (pinned replies): pick a row first
-            return
+        guard let row = actionRow else { return move(1) }
+        let item = items[row]
+        switch item.action {
+        case .mode(let kw): learn(item); enterMode(kw)
+        case .complete(let text): setQuery(text)
+        case .search(let kw, let text): search(text, in: kw)
+        default: if !openActions() { move(1) }
         }
-        let item = items[table.selectedRow]
-        if !backward, actionFocus == nil {
-            switch item.action {
-            case .mode(let kw): enterMode(kw); return
-            case .complete(let text): setQuery(text); return
-            default: break
-            }
-        }
-        let count = item.actions.count >= 2 ? min(item.actions.count, 9) : 0
-        if !backward {
-            if let f = actionFocus, f + 1 < count {
-                actionFocus = f + 1
-            } else if actionFocus == nil, count > 0 {
-                actionFocus = 0
-            } else {
-                move(1)
-                return
-            }
-        } else {
-            if let f = actionFocus {
-                actionFocus = f > 0 ? f - 1 : nil
-            } else {
-                move(-1)
-                let prev = table.selectedRow >= 0 ? items[table.selectedRow] : nil
-                let n = (prev?.actions.count ?? 0) >= 2 ? min(prev!.actions.count, 9) : 0
-                actionFocus = n > 0 ? n - 1 : nil
-            }
-        }
-        userMoved = true
-        refreshHighlights()
     }
 
     private func escape() {
-        if prompt != nil {
+        if preview.isVisible {
+            preview.hide()
+        } else if acting != nil {
+            closeActions()
+        } else if prompt != nil {
             prompt = nil
             stopLive()
             promptToken += 1
@@ -1059,7 +1210,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
             updatePill()
             setQuery(savedQuery)
         } else if mode != nil {
-            exitMode()
+            goBack()
         } else {
             hide()
         }
@@ -1068,7 +1219,7 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     @objc private func clicked() {
         if table.clickedRow >= 0 {
             table.selectRowIndexes([table.clickedRow], byExtendingSelection: false)
-            activate(alt: false)
+            activateRow(alt: false)  // the row you clicked, even if newer results are about to replace it
         }
     }
 
@@ -1081,16 +1232,19 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
                 return
             }
             hide()
-            DispatchQueue.main.async {
-                self.engine.invalidate()
-                if let error = p.submit(text) { self.showError(error, draft: text, prompt: p) }
+            send(text, with: p) { [weak self] error in
+                if let error { self?.showError(error, draft: text, prompt: p) } else { Toast.show("Sent to \(p.title)") }
             }
             return
         }
+        engine.whenDrawn { [weak self] in self?.activateRow(alt: alt) }
+    }
+
+    private func activateRow(alt: Bool) {
         guard let row = actionRow else { return }
         let item = items[row]
-        if !alt, let f = actionFocus, f < item.actions.count {
-            perform(item.actions[f].action, for: item)
+        if let of = acting?.item {
+            perform(item.action, for: of)
             return
         }
         perform(alt ? (item.altAction ?? item.action) : item.action, for: item)
@@ -1103,8 +1257,12 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     }
 
     private func runQuickAction(_ index: Int) {
-        guard prompt == nil, let row = actionRow else { return }
-        let item = items[row]
+        guard prompt == nil else { return }
+        engine.whenDrawn { [weak self] in self?.quickAction(index) }
+    }
+
+    private func quickAction(_ index: Int) {
+        guard let item = acting?.item ?? actionRow.map({ items[$0] }) else { return }
         if index < item.actions.count {
             perform(item.actions[index].action, for: item)
         } else if index == 0 {
@@ -1112,28 +1270,42 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         }
     }
 
+    private func learn(_ item: Item) { engine.picked(item, query: mode == nil ? field.stringValue : "") }
+
     private func perform(_ action: Action, for item: Item) {
+        if acting != nil {
+            // Run it as if from the row itself, with what you typed to find it back in place.
+            closeActions(redraw: false)
+            defer { if isVisible, prompt == nil, items.first?.id.hasPrefix("action.") == true { signature = ""; runQuery() } }
+            perform(action, for: item)
+            return
+        }
         switch action {
         case .none:
             break
         case .open(let url):
-            Usage.shared.record(item.id)
+            learn(item)
             hide()
             NSWorkspace.shared.open(url)
         case .copy(let text):
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             hide()
+            Toast.show("Copied")
         case .run(let body):
-            Usage.shared.record(item.id)
+            learn(item)
             hide()
             body()
         case .complete(let text):
             setQuery(text)
         case .prompt(let p):
+            learn(item)
             enter(p)
         case .mode(let kw):
+            learn(item)
             enterMode(kw)
+        case .search(let kw, let text):
+            search(text, in: kw)
         case .update(let body):
             body()
             reselectID = nil
@@ -1148,11 +1320,13 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     }
 
     private func enter(_ p: Prompt) {
+        engine.cancelWaiting()
+        preview.hide()
         savedQuery = field.stringValue
         savedMode = mode
         prompt = p
-        updatePill()
         field.stringValue = ""
+        updatePill()
         transcript.set([])
         transcript.isHidden = true
         setItems([])
@@ -1196,10 +1370,21 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         let (shown, remaining) = mergePendingSends(history: history, pending: echoes)
         echoes = remaining
         guard shown != shownTranscript, items.isEmpty else { return }
+        if let last = shown.last, last != shownTranscript.last {
+            announce((last.fromMe ? "You" : last.sender ?? prompt?.title ?? "") + ": " + last.text + (last.status.map { ", " + $0 } ?? ""))
+        }
         shownTranscript = shown
         transcript.set(shown)
         transcript.isHidden = shown.isEmpty
         resize()
+    }
+
+    private func send(_ text: String, with p: Prompt, then: @escaping (String?) -> Void) {
+        engine.invalidate()
+        AppleScript.run({ p.submit(text).map { (0, $0) } }) { [weak self] failure in
+            self?.engine.invalidate()
+            then(failure?.1)
+        }
     }
 
     /// Sends without closing: the message shows straight away as "Sending…", then its real status.
@@ -1208,10 +1393,8 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
         echoes.append(PendingSend(text: text, sentAt: Date()))
         renderTranscript()
         let token = promptToken
-        // Let the bubble draw before Messages is asked to send (that call can take a moment).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            self.engine.invalidate()
-            let error = p.submit(text)
+        send(text, with: p) { [weak self] error in
+            guard let self else { return }
             if let error { Log.write("send failed: \(error)") }
             guard token == self.promptToken else { return }
             if let error, let i = self.echoes.lastIndex(where: { $0.text == text && $0.error == nil }) {

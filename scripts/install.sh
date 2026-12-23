@@ -9,7 +9,7 @@
 set -eu
 
 REPO="jo-sip/blink"
-URL="https://github.com/$REPO/releases/latest/download"
+URL="${BLINK_RELEASE_URL:-https://github.com/$REPO/releases/latest/download}"
 DEST="${BLINK_INSTALL_DIR:-/Applications}"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$1"; }
@@ -25,7 +25,8 @@ if [ ! -w "$DEST" ]; then
 fi
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+NEW="$DEST/.Blink-new.app"
+trap 'rm -rf "$TMP" "$NEW"' EXIT
 
 say "Downloading the latest Blink…"
 curl -fsSL "$URL/Blink.zip" -o "$TMP/Blink.zip" || fail "Couldn't download $URL/Blink.zip"
@@ -38,17 +39,22 @@ fi
 ditto -x -k "$TMP/Blink.zip" "$TMP/unzipped"
 [ -d "$TMP/unzipped/Blink.app" ] || fail "The download didn't contain Blink.app."
 
+# Copy it over in full before touching the one that's there, so a full disk can't leave you with neither.
+rm -rf "$NEW"
+ditto "$TMP/unzipped/Blink.app" "$NEW"
+xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+
 # Quit the copy we're about to replace (not a Blink running from anywhere else).
-if pgrep -f "$DEST/Blink.app/Contents/MacOS/Blink" >/dev/null 2>&1; then
+# -a: even if it's the one that started this script (Check for Updates…), which pkill would otherwise skip.
+if pgrep -af "$DEST/Blink.app/Contents/MacOS/Blink" >/dev/null 2>&1; then
     say "Quitting the running Blink…"
-    pkill -f "$DEST/Blink.app/Contents/MacOS/Blink" || true
+    pkill -af "$DEST/Blink.app/Contents/MacOS/Blink" || true
     sleep 1
 fi
 
 say "Installing to $DEST/Blink.app…"
 rm -rf "$DEST/Blink.app"
-ditto "$TMP/unzipped/Blink.app" "$DEST/Blink.app"
-xattr -dr com.apple.quarantine "$DEST/Blink.app" 2>/dev/null || true
+mv "$NEW" "$DEST/Blink.app"
 
 if [ -z "${BLINK_NO_OPEN:-}" ]; then
     open "$DEST/Blink.app"

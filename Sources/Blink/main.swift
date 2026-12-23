@@ -14,18 +14,26 @@ func makeMessages(_ config: Config) -> MessagesProvider {
 }
 
 func makeProviders(_ config: Config, clipboard: ClipboardHistory? = nil) -> (all: [Provider], apps: AppsProvider) {
-    let apps = AppsProvider(extraDirs: config.extraAppDirs)
+    let apps = AppsProvider(extraDirs: config.extraAppDirs, aliases: config.appAliases)
     var all: [Provider] = [
         apps,
         CalculatorProvider(),
+        AnswersProvider(),
         PlacesProvider(paths: config.places),
         URLProvider(),
         WebFallbackProvider(engine: config.searches.first),
+        FilesRowProvider(),
         FilesProvider(config: config.files),
         makeMessages(config),
     ]
+    if config.files.searchContents { all.append(ContentsProvider(config: config.files)) }
+    if config.systemSettings { all.append(SystemSettingsProvider()) }
+    if config.appleShortcuts { all.append(ShortcutsProvider()) }
+    if config.systemCommands { all.append(SystemCommandsProvider()) }
     if config.clipboard.enabled, let clipboard {
-        all.append(ClipboardProvider(keyword: config.clipboard.keyword, history: clipboard))
+        let p = ClipboardProvider(keyword: config.clipboard.keyword, history: clipboard)
+        all.append(p)
+        if config.clipboard.readImages { all.append(ClipboardImagesProvider(p)) }
     }
     all += config.searches.map { SearchEngineProvider(engine: $0) } as [Provider]
     all += ScriptProvider.discover() as [Provider]
@@ -33,7 +41,7 @@ func makeProviders(_ config: Config, clipboard: ClipboardHistory? = nil) -> (all
     return (all, apps)
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var launcher: Launcher!
     private var hotKey: HotKey?
     private var clipHotKey: HotKey?
@@ -47,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return h
     }()
 
-    private var conflictTimer: Timer?
+    private let updater = Updater()
+    private let welcome = WelcomeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.installCrashHandler()
@@ -55,17 +64,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.write("launched \(Bundle.main.bundlePath)")
         buildEditMenu()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "Blink")
+        let menu = NSMenu()
+        menu.delegate = self
+        status.menu = menu
+        // The Spotlight shortcut can only change in System Settings, so look when you leave it.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.bundleIdentifier == "com.apple.systempreferences" { self?.updateStatusIcon() }
+        }
+        updater.onChange = { [weak self] in self?.updateStatusIcon() }
+        let firstRun = !FileManager.default.fileExists(atPath: Config.file.path)
         reload()
+        if firstRun, !CommandLine.arguments.contains("--show") { showWelcome() }
         if let i = CommandLine.arguments.firstIndex(of: "--show") {
             // Debug aid: open the launcher at startup, optionally with a query.
             let arg = CommandLine.arguments.dropFirst(i + 1).first ?? ""
-            if arg.hasPrefix("settings") {
+            if arg == "welcome" {
+                showWelcome()
+            } else if arg.hasPrefix("settings") {
                 openSettings(tab: arg.hasPrefix("settings:") ? String(arg.dropFirst(9)) : nil)
             } else if arg == "demo-live" {
                 launcher.demoLive()
+            } else if arg.hasPrefix("mode:" + FilesProvider.scope) {
+                launcher.showFiles(String(arg.dropFirst(5 + FilesProvider.scope.count)))
             } else if arg.hasPrefix("mode:") {
                 launcher.showMode(String(arg.dropFirst(5)))
+            } else if arg.hasPrefix("actions:") {
+                launcher.demoActions(String(arg.dropFirst(8)))
+            } else if arg.hasPrefix("preview:") {
+                launcher.demoPreview(String(arg.dropFirst(8)))
             } else if arg.hasPrefix("type:") {
                 launcher.typeSequence(arg.dropFirst(5).split(separator: ",").map(String.init))
             } else if arg == "demo-prompt" { launcher.demoPrompt() } else if arg == "demo-pinned" {
@@ -78,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config = Config.load()
         clipboard.maxItems = config.clipboard.maxItems
         clipboard.ignoreApps = Set(config.clipboard.ignoreApps)
+        clipboard.readsImages = config.clipboard.enabled && config.clipboard.readImages
         if config.clipboard.enabled { clipboard.start() } else { clipboard.stop() }
         let p = makeProviders(config, clipboard: clipboard)
         providers = p.all
@@ -86,11 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launcher.onOpenSettings = { [weak self] in self?.openSettings(tab: nil) }
         p.apps.onReindex = { [weak self] in self?.launcher.dataChanged() }
         p.apps.refresh()
+        p.all.lazy.compactMap { $0 as? SystemSettingsProvider }.first?.refresh()
+        if let shortcuts = p.all.lazy.compactMap({ $0 as? ShortcutsProvider }).first {
+            shortcuts.onFailure = { showProblem("“\($0)” didn’t finish", $1) }
+            shortcuts.refresh()
+        }
+        providers.lazy.compactMap { $0 as? MessagesProvider }.first?.warmUp()
         registerHotkeys()
         LaunchAtLogin.apply(config.launchAtLogin)
-        buildMenu()
-        conflictTimer?.invalidate()
-        conflictTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.buildMenu() }
+        updater.setAutomatic(config.checkForUpdates)
+        updateStatusIcon()
     }
 
     private func registerHotkeys() {
@@ -122,11 +155,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettingsFromMenu() { openSettings(tab: nil) }
 
+    @objc private func showWelcome() {
+        welcome.show(model: makeSettingsModel(), conflict: { [weak self] in self?.hasSpotlightConflict($0) ?? false }) { [weak self] in
+            self?.providers.lazy.compactMap { $0 as? MessagesProvider }.first?.warmUp()
+            self?.launcher.show()
+        }
+    }
+
     private func openSettings(tab: String?) {
         launcher.hide()
+        let model = makeSettingsModel()
+        if let tab { model.initialTab = tab }
+        settings.show(model: model)
+    }
+
+    private func makeSettingsModel() -> SettingsModel {
         let plugins = providers.compactMap { $0 as? ScriptProvider }.map { ($0.name, $0.keyword ?? "", $0.source) }
         let model = SettingsModel(
             config: config, plugins: plugins,
+            apps: providers.lazy.compactMap { $0 as? AppsProvider }.first?.installed() ?? [],
             save: { [weak self] new in
                 new.save()
                 Log.write("settings saved")
@@ -134,14 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             suspendHotkeys: { [weak self] in self?.suspendHotkeys($0) },
             clearClipboard: { [weak self] in self?.clipboard.clear() },
+            forgetPicks: { Usage.shared.reset() },
             importWorkflow: { [weak self] url in
                 let ok = AlfredWorkflows.importFile(url)
                 if ok { self?.reload() }
                 return ok
             })
-        if let tab { model.initialTab = tab }
         settingsModel = model
-        settings.show(model: model)
+        return model
     }
 
     @objc private func clearClipboard() {
@@ -157,20 +204,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastConflict: Bool?
 
     /// Spotlight takes ⌘Space first when its own shortcut is on, so say so in the menu bar.
-    private var hasSpotlightConflict: Bool {
-        guard let parsed = HotKey.parse(config.hotkey) else { return false }
+    private func hasSpotlightConflict(_ hotkey: String) -> Bool {
+        guard let parsed = HotKey.parse(hotkey) else { return false }
         return parsed.key == 49 && parsed.mods == 256 && spotlightUsesCmdSpace()  // space, cmd
     }
 
-    private func buildMenu() {
-        let conflict = hasSpotlightConflict
+    @discardableResult
+    private func updateStatusIcon() -> Bool {
+        let conflict = hasSpotlightConflict(config.hotkey)
         if conflict != lastConflict {
             Log.write(conflict ? "Spotlight's ⌘Space shortcut is on, so it gets the key before Blink" : "no Spotlight shortcut conflict")
             lastConflict = conflict
         }
         status.button?.image = NSImage(systemSymbolName: conflict ? "exclamationmark.triangle.fill" : "bolt.fill",
-                                       accessibilityDescription: "Blink")
-        let menu = NSMenu()
+                                       accessibilityDescription: conflict ? "Blink: Spotlight is using its shortcut" : "Blink")
+        return conflict
+    }
+
+    /// Built each time you open it, so it's always up to date.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let conflict = updateStatusIcon()
+        menu.removeAllItems()
+        if let new = updater.available {
+            menu.addItem(withTitle: "Update to Blink \(new.version)…", action: #selector(offerUpdate), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+        }
         if conflict {
             menu.addItem(withTitle: "⚠︎ Spotlight is using ⌘Space, so Blink can’t. Fix…", action: #selector(openShortcuts), keyEquivalent: "").target = self
             menu.addItem(.separator())
@@ -185,13 +243,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if config.clipboard.enabled {
             menu.addItem(withTitle: "Clear Clipboard History…", action: #selector(clearClipboard), keyEquivalent: "").target = self
         }
+        menu.addItem(withTitle: "Welcome and Permissions…", action: #selector(showWelcome), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Open Config Folder", action: #selector(openConfig), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Log", action: #selector(openLog), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reload Config and Plugins", action: #selector(reload), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Blink", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        status.menu = menu
     }
+
+    @objc private func checkForUpdates() { updater.checkNow() }
+    @objc private func offerUpdate() { updater.offer() }
 
     @objc private func showLauncher() { launcher.show() }
     @objc private func showClipboard() { launcher.showMode(config.clipboard.keyword) }
@@ -219,9 +282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // `Blink --query "text"` prints results without the UI; `--bench` times the per-keystroke path.
 let args = CommandLine.arguments
+if args.count > 2, args[1] == "--read-text" {
+    ImageText.helperMain(Array(args.dropFirst(2)))
+    exit(0)
+}
+
 if let i = args.firstIndex(of: "--query"), i + 1 < args.count {
     let p = makeProviders(Config.load(), clipboard: ClipboardHistory(url: Paths.data.appendingPathComponent("clipboard.json")))
     p.apps.scanNow()
+    p.all.lazy.compactMap { $0 as? SystemSettingsProvider }.first?.loadNow()
+    p.all.lazy.compactMap { $0 as? ShortcutsProvider }.first?.loadNow()
     let cfg = Config.load()
     let engine = Engine(providers: p.all, maxResults: cfg.maxResults, globalLimit: cfg.files.defaultResultsLimit, aliases: cfg.shortcuts)
     let start = DispatchTime.now()

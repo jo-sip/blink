@@ -162,6 +162,12 @@ final class MessagesProvider: Provider {
         }
     }
 
+    /// Load contacts and conversations before the first open (contacts alone can take a third of a second).
+    /// Skipped until Contacts access is granted, so launching never asks for a permission by itself.
+    func warmUp() {
+        if CNContactStore.authorizationStatus(for: .contacts) == .authorized { refresh() }
+    }
+
     /// Forget the cache, e.g. after sending, so the next open reflects the reply.
     func invalidate() {
         lock.lock()
@@ -400,10 +406,7 @@ final class MessagesProvider: Provider {
     }
 
     private static func runScript(_ source: String) -> String? {
-        var err: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&err)
-        guard let err else { return nil }
-        return err[NSAppleScript.errorMessage] as? String ?? "Messages refused the send"
+        AppleScript.execute(source).map { $0.1.isEmpty ? "Messages refused the send" : $0.1 }
     }
 
     private static func send(_ text: String, toChat guid: String) -> String? {

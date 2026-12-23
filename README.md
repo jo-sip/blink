@@ -22,18 +22,23 @@
 
 Press <kbd>⌘</kbd> <kbd>Space</kbd>, and Blink is already showing the message you just got. Press <kbd>↩</kbd>, type
 your reply, press <kbd>↩</kbd> again, and you're back to work. It also does everything you'd expect from a launcher,
-in a ~3 MB native app with no account, no subscription and no network calls of its own.
+in a ~3 MB native app with no account, no subscription and no network calls unless you ask it to check for updates.
 
 ## Features
 
 |  |  |
 | --- | --- |
 | **💬 Messages, built in** | Unread conversations are pinned at the top for 15 minutes. Reply inline with the last few messages shown, and watch it go *Sending… → Delivered → Read*. Search people by name, nickname or relationship ("brother"). Spam from unknown senders is hidden. |
-| **⚡ Instant search** | Fuzzy app search in well under a millisecond, learning what you open most. Folders like Downloads and Desktop, Spotlight-backed file search, URLs and a calculator. |
+| **⚡ Instant search** | Fuzzy app search in well under a millisecond, learning what you pick. Folders like Downloads and Desktop, URLs and a calculator. |
+| **📁 Files with ⌘F** | <kbd>⌘</kbd><kbd>F</kbd> takes what you typed to your files, newest and best named first. Say the kind too: `invoice pdf`, `zagreb photo`. With nothing typed, it lists what you opened last. |
+| **🔎 Searches inside things** | Type words you remember from a screenshot, a copied image, a PDF or a document, and it comes up. Everything is read on your Mac. |
+| **🧮 Instant answers** | `20% of 80`, `5 km in miles`, `3pm london`, `days until march 3`: the answer appears as you type, and <kbd>↩</kbd> copies it. |
+| **🔮 Learns your habits** | Predicts what you want from the letters you type, the time of day, the app you're in and what you picked last. Your likeliest picks are listed before you type anything. |
 | **📋 Clipboard history** | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> for everything you've copied: text, files and images. Pastes straight into the app you were in. Passwords are never recorded. |
-| **⌨️ Codes** | Type <kbd>m</kbd> <kbd>Tab</kbd> to search Messages, <kbd>v</kbd> for clipboard, <kbd>f</kbd> for files, <kbd>c</kbd> to Google in Chrome. Add your own web searches. |
+| **⌨️ Codes** | Type <kbd>m</kbd> <kbd>Tab</kbd> to search Messages, <kbd>v</kbd> for clipboard, <kbd>c</kbd> to Google in Chrome. Add your own web searches. |
 | **📌 Pins** | <kbd>⌘</kbd><kbd>P</kbd> pins anything (apps, folders, conversations, clipboard snippets) to the top of the launcher. |
-| **🎛️ Actions on every row** | <kbd>→</kbd> or <kbd>Tab</kbd> steps through each row's actions (Open, Show in Finder, Copy Path, Contact Card, …), or hit <kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd>. |
+| **🎛️ Actions on every row** | <kbd>⌘</kbd><kbd>K</kbd> lists what a row can do (Open, Show in Finder, Copy Path, Contact Card, …); type to narrow it. Or hit <kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd> straight away. |
+| **👀 Quick preview** | <kbd>⌘</kbd><kbd>Y</kbd> shows a file or clipboard entry beside the list, and follows you as you move. |
 | **🧩 Plugins** | Any script that prints JSON becomes a search. Speaks **Alfred's Script Filter format**, and imports `.alfredworkflow` files. |
 | **🫧 Liquid Glass** | Native AppKit with Apple's Liquid Glass on macOS 26+, a frosted fallback on older versions. Light and dark. |
 
@@ -125,13 +130,15 @@ Blink starts at login. You can turn that off in Settings → General.
 
 ### Permissions
 
-macOS asks for each one the first time a feature needs it. Everything else works without them.
+A welcome window walks you through these the first time (later: ⚡ menu → **Welcome and Permissions…**). All of them are
+optional, and everything else works without them.
 
 | Permission | Used for |
 | --- | --- |
 | Full Disk Access | Reading your Messages conversations (`~/Library/Messages/chat.db`), read-only |
 | Contacts | Showing names and photos instead of phone numbers |
 | Automation → Messages | Sending your replies through the Messages app |
+| Automation → Finder | Emptying the Trash |
 | Accessibility | Pasting clipboard history straight into the app you're in |
 
 <details>
@@ -153,23 +160,39 @@ Then remove Blink from System Settings → Privacy & Security wherever you grant
 | <kbd>↑</kbd> <kbd>↓</kbd> or the mouse | Move between results |
 | <kbd>↩</kbd> | Open, reply, copy or paste: whatever the row does |
 | <kbd>⌘</kbd><kbd>↩</kbd> | The row's alternate action (e.g. Show in Finder, open in Messages) |
-| <kbd>→</kbd> / <kbd>←</kbd>, <kbd>Tab</kbd> | Step through the highlighted row's actions |
+| <kbd>⌘</kbd><kbd>K</kbd>, <kbd>Tab</kbd> or <kbd>→</kbd> | List the highlighted row's actions; type to narrow them, <kbd>Esc</kbd> or <kbd>←</kbd> to go back |
 | <kbd>⌘</kbd><kbd>1</kbd>…<kbd>9</kbd> | Run a row action directly |
+| <kbd>⌘</kbd><kbd>F</kbd> | Look for the same words in your files; again, or <kbd>Esc</kbd>, to go back |
+| <kbd>⌘</kbd><kbd>Y</kbd> | Preview a file or clipboard entry |
 | <kbd>⌘</kbd><kbd>P</kbd> | Pin or unpin the row |
 | <kbd>⌘</kbd><kbd>,</kbd> | Settings |
-| <kbd>Esc</kbd> | Back out of a reply or scope, then close |
+| <kbd>Esc</kbd> | Back out of a preview, reply or scope, then close |
 
 | Type | Gets you |
 | --- | --- |
 | `saf` | Apps, folders and people, ranked by what you use |
+| `codex`, `prefs`, `vpn` | Apps by another name: ChatGPT, System Settings, Tailscale |
+| `battery health`, `focus`, `night shift` | The System Settings page, or the item on it |
+| `pomodoro` | Your shortcut of that name, run without opening the Shortcuts app |
+| `lock`, `sleep`, `screen saver`, `dark mode`, `empty trash` | Does it (emptying the Trash asks first) |
+| `quit safari` | Quits an app; `quit` alone lists the ones that are open |
 | `12*(3+4)` | A calculator; ↩ copies the result |
 | `github.com/you` | Opens the URL |
 | `m` <kbd>Tab</kbd>, then a name | Your conversations; ↩ to reply |
 | `v` <kbd>Tab</kbd> | Clipboard history |
-| `f` <kbd>Tab</kbd> `invoice` | Files, via Spotlight's index |
+| `boarding pass lisbon` | Screenshots, copied images and documents with those words in them, when no app or setting fits |
+| `invoice pdf` <kbd>⌘</kbd><kbd>F</kbd> | All files by name, kind and the words inside, via Spotlight's index |
+| `72 f in c`, `15% off 60`, `time in tokyo`, `45 days from now` | The answer; ↩ copies it |
 | `g cats`, `c cats`, `yt`, `gh`, `wiki` | Web searches (`c` opens in Chrome) |
 
 All codes are editable in Settings → Codes.
+
+Aliases are other names for an app. Blink comes with some for common apps; add your own in Settings → Aliases, or
+under `appAliases` in `~/.config/blink/config.json`. One alias can point at several apps (`browser` lists them all).
+
+Ranking adapts within a pick or two, and newer habits replace older ones. Codes stay on top, but if you keep choosing
+something else after typing one, that goes first instead (the code still works with <kbd>Tab</kbd> or a space).
+Settings → General → *Forget…* starts the learning over.
 
 ## Plugins
 
@@ -216,12 +239,17 @@ anywhere.
 <details>
 <summary><b>Is my data private?</b></summary>
 
-Yes. Blink makes no network requests of its own. It reads your Messages database read-only and sends replies through
+Yes. The only thing Blink ever fetches is its own version number and updates, from GitHub, when you choose **Check for
+Updates…** or turn on the daily check (off by default). It reads your Messages database read-only and sends replies through
 the Messages app. Everything it stores stays on your Mac in plain files:
 
 - `~/.config/blink/`: settings and plugins
-- `~/Library/Application Support/Blink/`: pins, usage counts, clipboard history
+- `~/Library/Application Support/Blink/`: pins, clipboard history (with the words found in copied images), and what you pick (`history.json`: the item, the time, the app
+  you were in and the first ten letters typed; never sums, web searches or clipboard entries)
 - `~/Library/Logs/Blink.log`: what Blink did (never what you type or message content)
+
+Words in copied images are read on your Mac, and you can turn that off in Settings → Clipboard. Searching inside files can be
+turned off in Settings → Files. The words in your files stay in Spotlight's own index; Blink keeps no copy.
 
 Clipboard history skips anything apps mark as private (passwords, one-time codes) and everything copied in password
 managers. You can clear it at any time.
@@ -260,14 +288,15 @@ fetched with `curl` aren't marked as downloaded from the internet. If you downlo
 <details>
 <summary><b>Does Blink update itself?</b></summary>
 
-Not yet. Run the install line again to update. Your settings, pins and clipboard history are kept. After an update
-macOS may ask for some permissions again.
+When you say so. Choose **Check for Updates…** in the ⚡ menu, or turn on the daily check in Settings → General. Running
+the install line again works too. Your settings, pins and clipboard history are kept. After an update macOS may ask for
+some permissions again.
 </details>
 
 ## Development
 
 ```bash
-swift test              # 60 unit tests, a few seconds, no permissions needed
+swift test              # 122 unit tests, a few seconds, no permissions needed
 scripts/smoke.sh        # runs the real app: search results, speed, one redraw per keystroke
 scripts/screenshots.sh  # regenerates docs/screenshots from demo data
 swift scripts/make-icon.swift   # redraws the app icon

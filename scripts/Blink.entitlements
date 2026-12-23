@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
     <!-- Hardened runtime blocks AppleScript unless this is declared; Blink sends messages through Messages. -->
+    <key>com.apple.security.personal-information.addressbook</key>
+    <true/>
     <key>com.apple.security.automation.apple-events</key>
     <true/>
 </dict>
