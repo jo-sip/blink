@@ -78,6 +78,7 @@ if [ "$1" = "--install" ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Blink >/dev/null || break; sleep 0.3; done
     rm -rf /Applications/Blink.app
     cp -R "$APP" /Applications/Blink.app
-    open /Applications/Blink.app
+    # Right after the old copy quits, macOS can refuse for a moment.
+    for _ in 1 2 3 4 5; do open /Applications/Blink.app 2>/dev/null && break; sleep 1; done
     echo "Installed and launched /Applications/Blink.app"
 fi

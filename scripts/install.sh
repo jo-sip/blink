@@ -57,7 +57,12 @@ rm -rf "$DEST/Blink.app"
 mv "$NEW" "$DEST/Blink.app"
 
 if [ -z "${BLINK_NO_OPEN:-}" ]; then
-    open "$DEST/Blink.app"
+    # Right after the old copy quits, macOS can refuse for a moment.
+    for try in 1 2 3 4 5; do
+        open "$DEST/Blink.app" 2>/dev/null && break
+        [ "$try" = 5 ] && fail "Blink is installed, but macOS didn't open it. Open it from $DEST."
+        sleep 1
+    done
 fi
 
 say "Done! Blink is in your menu bar (⚡). Press ⌘Space to open it."
