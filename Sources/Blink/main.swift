@@ -28,6 +28,9 @@ func makeProviders(_ config: Config, clipboard: ClipboardHistory? = nil) -> (all
     ]
     if config.files.searchContents { all.append(ContentsProvider(config: config.files)) }
     if config.systemSettings { all.append(SystemSettingsProvider()) }
+    let pages = config.webHistory || config.bookmarks ? WebPagesProvider(history: config.webHistory, bookmarks: config.bookmarks) : nil
+    if config.openTabs || config.openWindows { all.append(OpenProvider(tabs: config.openTabs, windows: config.openWindows, pages: pages)) }
+    if let pages { all.append(pages) }
     if config.appleShortcuts { all.append(ShortcutsProvider()) }
     if config.systemCommands { all.append(SystemCommandsProvider()) }
     if config.clipboard.enabled, let clipboard {
@@ -115,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.apps.onReindex = { [weak self] in self?.launcher.dataChanged() }
         p.apps.refresh()
         p.all.lazy.compactMap { $0 as? SystemSettingsProvider }.first?.refresh()
+        p.all.lazy.compactMap { $0 as? WebPagesProvider }.first?.refresh()
+        p.all.lazy.compactMap { $0 as? OpenProvider }.first?.onChange = { [weak self] in self?.launcher.dataChanged(unlessMoved: true) }
         if let shortcuts = p.all.lazy.compactMap({ $0 as? ShortcutsProvider }).first {
             shortcuts.onFailure = { showProblem("“\($0)” didn’t finish", $1) }
             shortcuts.refresh()
@@ -292,6 +297,8 @@ if let i = args.firstIndex(of: "--query"), i + 1 < args.count {
     p.apps.scanNow()
     p.all.lazy.compactMap { $0 as? SystemSettingsProvider }.first?.loadNow()
     p.all.lazy.compactMap { $0 as? ShortcutsProvider }.first?.loadNow()
+    p.all.lazy.compactMap { $0 as? WebPagesProvider }.first?.loadNow()
+    p.all.lazy.compactMap { $0 as? OpenProvider }.first?.loadNow()
     let cfg = Config.load()
     let engine = Engine(providers: p.all, maxResults: cfg.maxResults, globalLimit: cfg.files.defaultResultsLimit, aliases: cfg.shortcuts)
     let start = DispatchTime.now()

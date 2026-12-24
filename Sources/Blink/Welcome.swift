@@ -18,6 +18,10 @@ struct Permissions: Equatable {
         return Permissions(messages: fd >= 0, contacts: CNContactStore.authorizationStatus(for: .contacts) == .authorized,
                            pasting: AXIsProcessTrusted())
     }
+
+    static func askForAccessibility() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
 }
 
 /// First-run guide, also under the menu bar icon. Every permission is optional and says what it's for.
@@ -51,7 +55,7 @@ struct WelcomeView: View {
                     }
                 }
                 Section("Optional: turn on what you want") {
-                    row("Read and answer Messages", "Full Disk Access. Blink only reads your conversations, on this Mac.", ok: allowed.messages) {
+                    row("Messages, and pages you’ve visited", "Full Disk Access. Conversations, browser history and bookmarks are only read, on this Mac.", ok: allowed.messages) {
                         Button("Open Settings") { open("com.apple.preference.security?Privacy_AllFiles") }
                     }
                     row("Show names and photos", "Contacts.", ok: allowed.contacts) {
@@ -61,9 +65,9 @@ struct WelcomeView: View {
                             } else { open("com.apple.preference.security?Privacy_Contacts") }
                         }
                     }
-                    row("Paste from clipboard history", "Accessibility. Without it, entries are copied, ready for ⌘V.", ok: allowed.pasting) {
+                    row("Switch to open windows, and paste from clipboard history", "Accessibility. Without it, entries are copied, ready for ⌘V.", ok: allowed.pasting) {
                         Button("Allow…") {
-                            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                            Permissions.askForAccessibility()
                         }
                     }
                 }

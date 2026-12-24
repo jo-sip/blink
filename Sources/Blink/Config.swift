@@ -95,6 +95,14 @@ struct Config: Codable, Equatable {
     var extraAppDirs: [String] = []
     /// Show System Settings pages and what's on them ("battery health") in every search.
     var systemSettings = true
+    /// Find pages you've visited, from your browsers' history, in every search.
+    var webHistory = true
+    /// Find your browsers' bookmarks in every search.
+    var bookmarks = true
+    /// Find open browser tabs and switch to them.
+    var openTabs = true
+    /// Find open windows, on any desktop, and switch to them.
+    var openWindows = true
     /// Show shortcuts from the Shortcuts app in every search.
     var appleShortcuts = true
     /// Show Lock Screen, Sleep, Empty Trash, "quit safari" and so on.
@@ -136,6 +144,10 @@ struct Config: Codable, Equatable {
         places = try c.decodeIfPresent([String].self, forKey: .places) ?? d.places
         extraAppDirs = try c.decodeIfPresent([String].self, forKey: .extraAppDirs) ?? d.extraAppDirs
         systemSettings = try c.decodeIfPresent(Bool.self, forKey: .systemSettings) ?? d.systemSettings
+        webHistory = try c.decodeIfPresent(Bool.self, forKey: .webHistory) ?? d.webHistory
+        bookmarks = try c.decodeIfPresent(Bool.self, forKey: .bookmarks) ?? d.bookmarks
+        openTabs = try c.decodeIfPresent(Bool.self, forKey: .openTabs) ?? d.openTabs
+        openWindows = try c.decodeIfPresent(Bool.self, forKey: .openWindows) ?? d.openWindows
         appleShortcuts = try c.decodeIfPresent(Bool.self, forKey: .appleShortcuts) ?? d.appleShortcuts
         systemCommands = try c.decodeIfPresent(Bool.self, forKey: .systemCommands) ?? d.systemCommands
         appAliases = try c.decodeIfPresent([String: [String]].self, forKey: .appAliases) ?? d.appAliases

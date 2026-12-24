@@ -110,6 +110,7 @@ final class Engine {
         // A sum, an answer or a web address isn't the name of a file.
         if items.contains(where: { $0.score >= 3000 }) { items.removeAll { $0.id == FilesRowProvider.id } }
         let fits = items.contains { $0.score >= Engine.clearFit }
+        if fits { items = WebPagesProvider.trim(items) }
         if !fits { for p in providers where p.keyword == nil && !p.isAsync && p.isFallback { items += p.search(q) } }
 
         if q.trimmingCharacters(in: .whitespaces).isEmpty {

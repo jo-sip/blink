@@ -12,7 +12,7 @@ DEMO="$(mktemp -d)"
 trap 'rm -rf "$DEMO"' EXIT
 python3 scripts/demo/make-demo-data.py "$DEMO" >/dev/null
 export BLINK_CONFIG_DIR="$DEMO/config" BLINK_DATA_DIR="$DEMO/data" BLINK_MESSAGES_DB="$DEMO/chat.db" \
-       BLINK_FAKE_CONTACTS="$DEMO/contacts.json"
+       BLINK_FAKE_CONTACTS="$DEMO/contacts.json" BLINK_BROWSER_HOME="$DEMO/home"
 
 windows() { swift scripts/demo/windows.swift 2>/dev/null; }
 
@@ -39,7 +39,7 @@ scene actions "actions:pho"
 scene calculator "128 * 3 + 7^2"
 scene clipboard "mode:v"
 
-"$BIN" --show "settings:codes" >/dev/null 2>&1 &
+"$BIN" --show "settings:search" >/dev/null 2>&1 &
 pid=$!
 sleep 2.5
 id=$(windows | awk '$4>=700 && $4!=776 && $4!=860 {print $1; exit}')

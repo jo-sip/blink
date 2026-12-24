@@ -71,7 +71,7 @@ final class Usage {
 
     /// The name picks are counted under, or nil for one-off rows (a sum, a URL, a web search, something copied).
     static func key(_ id: String) -> String? {
-        for prefix in ["calc", "url", "web.", "clip.", "error", "demo", "mes.new."] where id.hasPrefix(prefix) { return nil }
+        for prefix in ["calc", "url", "web.", "clip.", "error", "demo", "mes.new.", "window.", "tab.", "allow."] where id.hasPrefix(prefix) { return nil }
         return Pins.key(for: id) ?? id
     }
 

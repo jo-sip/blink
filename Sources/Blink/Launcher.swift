@@ -99,6 +99,9 @@ func resolveIcon(_ icon: Icon) -> (image: NSImage?, tint: NSColor?, round: Bool)
         return (NSImage(systemSymbolName: name, accessibilityDescription: nil), Theme.secondary, false)
     case .thumbnail:  // until the small copy is ready
         return (NSImage(systemSymbolName: "photo", accessibilityDescription: nil), Theme.secondary, false)
+    case .site(let key):
+        if let img = SiteIcons.shared.image(key) { return (img, nil, false) }
+        return (NSImage(systemSymbolName: "globe", accessibilityDescription: nil), Theme.secondary, false)
     case .contact(let id):
         if let img = ContactPhotos.shared.image(id) { return (img, nil, true) }
         return (NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: nil), .secondaryLabelColor, false)
@@ -581,7 +584,9 @@ final class Launcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTe
     var isVisible: Bool { panel.isVisible }
 
     /// Provider data changed underneath an open launcher.
-    func dataChanged() {
+    /// `unlessMoved`: not once you've picked a row with the arrows, which starting over would lose.
+    func dataChanged(unlessMoved: Bool = false) {
+        if unlessMoved, userMoved { return }
         if isVisible, prompt == nil, acting == nil { engine.requery() }
     }
 

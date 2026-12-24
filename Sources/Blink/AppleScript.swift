@@ -13,6 +13,9 @@ enum AppleScript {
         }
     }
 
+    /// Waits its turn and for the answer; never call it from the main thread.
+    static func wait<T>(_ work: () -> T) -> T { queue.sync(execute: work) }
+
     /// Blocks until done.
     static func execute(_ source: String) -> (Int, String)? {
         var err: NSDictionary?

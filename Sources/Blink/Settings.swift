@@ -153,6 +153,36 @@ private struct FolderList: View {
     }
 }
 
+/// Which open browsers Blink may see the tabs of; macOS wants a yes for each.
+private struct TabAccess: View {
+    private struct Browser: Identifiable { let id: String; let name: String; var access: BrowserTabs.Access }
+    @State private var browsers: [Browser] = []
+
+    var body: some View {
+        ForEach(browsers) { b in
+            LabeledContent(b.name) {
+                switch b.access {
+                case .allowed: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundColor(.green)
+                default: Button(b.access == .denied ? "Open System Settings" : "Allow…") { BrowserTabs.allow(b.id) { _ in look() } }
+                }
+            }
+        }
+        .onAppear(perform: look)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look() }
+        if browsers.isEmpty {
+            Text("Open Chrome, Safari, Edge, Brave or Vivaldi, then come back here to allow it.").font(.caption).foregroundColor(.secondary).onAppear(perform: look)
+        }
+    }
+
+    private func look() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = BrowserTabs.running().compactMap { a in a.bundleIdentifier.map { Browser(id: $0, name: a.localizedName ?? $0, access: BrowserTabs.access($0)) } }
+                .filter { $0.access != .notRunning }
+            DispatchQueue.main.async { browsers = found }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @State private var newCode = ""
@@ -164,9 +194,10 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: Binding(get: { tab.isEmpty ? model.initialTab : tab }, set: { tab = $0 })) {
             general.tabItem { Label("General", systemImage: "gearshape") }.tag("general")
+            scope.tabItem { Label("Search", systemImage: "magnifyingglass") }.tag("search")
             shortcuts.tabItem { Label("Codes", systemImage: "keyboard") }.tag("codes")
             aliases.tabItem { Label("Aliases", systemImage: "character.cursor.ibeam") }.tag("aliases")
-            searches.tabItem { Label("Searches", systemImage: "magnifyingglass") }.tag("searches")
+            searches.tabItem { Label("Web Searches", systemImage: "globe") }.tag("searches")
             places.tabItem { Label("Files", systemImage: "folder") }.tag("files")
             messages.tabItem { Label("Messages", systemImage: "message") }.tag("messages")
             clipboard.tabItem { Label("Clipboard", systemImage: "doc.on.clipboard") }.tag("clipboard")
@@ -183,9 +214,6 @@ struct SettingsView: View {
             Toggle("Check GitHub for new versions once a day", isOn: $model.config.checkForUpdates)
             Stepper("Rows shown before scrolling: \(model.config.visibleRows)", value: $model.config.visibleRows, in: 3...15)
             Stepper("Most results per search: \(model.config.maxResults)", value: $model.config.maxResults, in: 10...100, step: 10)
-            Toggle("Find System Settings pages, e.g. “battery health”", isOn: $model.config.systemSettings)
-            Toggle("Find and run your shortcuts from the Shortcuts app", isOn: $model.config.appleShortcuts)
-            Toggle("Find system commands, e.g. “lock”, “dark mode”, “quit safari”", isOn: $model.config.systemCommands)
             LabeledContent("Blink learns what you pick, on this Mac only") {
                 Button("Forget…") {
                     let alert = NSAlert()
@@ -199,6 +227,50 @@ struct SettingsView: View {
             Text("Changes apply as you make them.").font(.caption).foregroundColor(.secondary)
         }
         .formStyle(.grouped)
+    }
+
+    /// What every search looks through, all in one place.
+    private var scope: some View {
+        Form {
+            Section("Open right now") {
+                source("Browser tabs", "↩ switches to the tab. Chrome’s incognito windows are left out. Type “tabs” to list them all.", $model.config.openTabs)
+                if model.config.openTabs { TabAccess() }
+                source("Windows", "On any desktop. Type “windows” to list them all.", $model.config.openWindows)
+                if model.config.openWindows, !windowsAllowed {
+                    LabeledContent("Needs Accessibility") { Button("Allow…") { Permissions.askForAccessibility() } }
+                }
+            }
+            Section("On the web, from the browsers on this Mac") {
+                source("Pages you’ve visited", "By title, site or address. Private windows are never included.", $model.config.webHistory)
+                source("Bookmarks", "By name, site or address.", $model.config.bookmarks)
+                if model.config.webHistory || model.config.bookmarks, Browser.isBlocked() {
+                    LabeledContent("Needs Full Disk Access") {
+                        Button("Open System Settings") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!) }
+                    }
+                }
+            }
+            Section("On this Mac") {
+                source("System Settings", "Pages and what’s on them, e.g. “battery health”.", $model.config.systemSettings)
+                source("Shortcuts", "Yours from the Shortcuts app, run without opening it.", $model.config.appleShortcuts)
+                source("System commands", "E.g. “lock”, “dark mode”, “quit safari”.", $model.config.systemCommands)
+                source("Words inside files", "In documents, screenshots and pictures.", $model.config.files.searchContents)
+                source("Words in copied images", "In your clipboard history.", $model.config.clipboard.readImages)
+                    .disabled(!model.config.clipboard.enabled)
+                source("Files by name, in every search", "⌘F searches them either way.", $model.config.files.includeInDefaultResults)
+            }
+            Text("Apps, folders, people and answers are always included. Everything is searched on this Mac.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+
+    private var windowsAllowed: Bool { AXIsProcessTrusted() }
+
+    private func source(_ name: String, _ about: String, _ on: Binding<Bool>) -> some View {
+        Toggle(isOn: on) {
+            Text(name)
+            Text(about).font(.caption).foregroundColor(.secondary)
+        }
     }
 
     private func codeRow(_ name: String, _ code: Binding<String>, icon: String) -> some View {
@@ -341,8 +413,6 @@ struct SettingsView: View {
                 Text("⌘F in Blink searches these folders, and everything beneath them.").font(.caption).foregroundColor(.secondary)
                 FolderList(folders: $model.config.files.scopes)
                 Field("Skip folders named (comma separated)", text: listBinding($model.config.files.excludes))
-                Toggle("Also show files in every search", isOn: $model.config.files.includeInDefaultResults)
-                Toggle("Find documents and pictures by the words inside them", isOn: $model.config.files.searchContents)
             }
         }
     }
@@ -362,7 +432,6 @@ struct SettingsView: View {
     private var clipboard: some View {
         Form {
             Toggle("Keep clipboard history", isOn: $model.config.clipboard.enabled)
-            Toggle("Find copied images by the words in them", isOn: $model.config.clipboard.readImages)
             LabeledContent("Open clipboard history") {
                 ShortcutRecorder(spec: $model.config.clipboard.hotkey, suspend: model.suspendHotkeys)
             }

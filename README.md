@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A fast, native macOS launcher that also lets you read and reply to iMessages without leaving the keyboard.</b><br>
-  Apps · files · calculator · web search · clipboard history · Messages · plugins
+  Apps · files · open tabs and windows · web history · calculator · clipboard history · Messages · plugins
 </p>
 
 <p align="center">
@@ -32,6 +32,8 @@ in a ~3 MB native app with no account, no subscription and no network calls unle
 | **⚡ Instant search** | Fuzzy app search in well under a millisecond, learning what you pick. Folders like Downloads and Desktop, URLs and a calculator. |
 | **📁 Files with ⌘F** | <kbd>⌘</kbd><kbd>F</kbd> takes what you typed to your files, newest and best named first. Say the kind too: `invoice pdf`, `zagreb photo`. With nothing typed, it lists what you opened last. |
 | **🔎 Searches inside things** | Type words you remember from a screenshot, a copied image, a PDF or a document, and it comes up. Everything is read on your Mac. |
+| **🌐 Your web pages** | Pages you've visited and your bookmarks, by title, site or address, from Chrome, Safari, Firefox, Arc, Brave, Edge and more. The site you mean comes first. |
+| **🗂️ What's already open** | Finds your open browser tabs and windows, on any desktop, and <kbd>↩</kbd> switches to them instead of opening another. |
 | **🧮 Instant answers** | `20% of 80`, `5 km in miles`, `3pm london`, `days until march 3`: the answer appears as you type, and <kbd>↩</kbd> copies it. |
 | **🔮 Learns your habits** | Predicts what you want from the letters you type, the time of day, the app you're in and what you picked last. Your likeliest picks are listed before you type anything. |
 | **📋 Clipboard history** | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> for everything you've copied: text, files and images. Pastes straight into the app you were in. Passwords are never recorded. |
@@ -67,7 +69,7 @@ in a ~3 MB native app with no account, no subscription and no network calls unle
   </tr>
   <tr>
     <td align="center"><sub>Calculator, ↩ copies the answer</sub></td>
-    <td align="center"><sub>Settings: hotkeys, codes, searches and more</sub></td>
+    <td align="center"><sub>Settings: choose what gets searched</sub></td>
   </tr>
 </table>
 
@@ -135,11 +137,12 @@ optional, and everything else works without them.
 
 | Permission | Used for |
 | --- | --- |
-| Full Disk Access | Reading your Messages conversations (`~/Library/Messages/chat.db`), read-only |
+| Full Disk Access | Reading your Messages conversations (`~/Library/Messages/chat.db`), and your browsers' history and bookmarks, read-only |
 | Contacts | Showing names and photos instead of phone numbers |
 | Automation → Messages | Sending your replies through the Messages app |
+| Automation → Chrome, Safari, … | Finding and switching to open tabs (Chrome, Safari, Edge, Brave and Vivaldi) |
 | Automation → Finder | Emptying the Trash |
-| Accessibility | Pasting clipboard history straight into the app you're in |
+| Accessibility | Pasting clipboard history straight into the app you're in, and finding and switching to open windows |
 
 <details>
 <summary>Uninstall</summary>
@@ -181,11 +184,14 @@ Then remove Blink from System Settings → Privacy & Security wherever you grant
 | `m` <kbd>Tab</kbd>, then a name | Your conversations; ↩ to reply |
 | `v` <kbd>Tab</kbd> | Clipboard history |
 | `boarding pass lisbon` | Screenshots, copied images and documents with those words in them, when no app or setting fits |
+| `github`, `pricing notion`, `flight zagreb` | Pages you've been to and bookmarks; ↩ opens them in your default browser |
+| `tabs`, `windows`, `tabs recipe` | Everything that's open, or what matches; ↩ goes there. Open ones also show up in ordinary searches |
 | `invoice pdf` <kbd>⌘</kbd><kbd>F</kbd> | All files by name, kind and the words inside, via Spotlight's index |
 | `72 f in c`, `15% off 60`, `time in tokyo`, `45 days from now` | The answer; ↩ copies it |
 | `g cats`, `c cats`, `yt`, `gh`, `wiki` | Web searches (`c` opens in Chrome) |
 
-All codes are editable in Settings → Codes.
+All codes are editable in Settings → Codes. Settings → Search is where you choose what gets searched: open tabs and windows, pages you've visited,
+bookmarks, System Settings, shortcuts, words inside files and so on.
 
 Aliases are other names for an app. Blink comes with some for common apps; add your own in Settings → Aliases, or
 under `appAliases` in `~/.config/blink/config.json`. One alias can point at several apps (`browser` lists them all).
@@ -241,11 +247,15 @@ anywhere.
 
 Yes. The only thing Blink ever fetches is its own version number and updates, from GitHub, when you choose **Check for
 Updates…** or turn on the daily check (off by default). It reads your Messages database read-only and sends replies through
-the Messages app. Everything it stores stays on your Mac in plain files:
+the Messages app. Browser history and bookmarks are read into memory and never written to Blink's own files; what you clear in
+the browser is gone from Blink the next time it looks, and private windows are never in there. Open tabs and window titles are
+looked up when Blink opens and never saved; Chrome's incognito windows are skipped, but Safari doesn't tell which of its open
+windows are private. Everything it stores stays on your Mac in plain files:
 
 - `~/.config/blink/`: settings and plugins
 - `~/Library/Application Support/Blink/`: pins, clipboard history (with the words found in copied images), and what you pick (`history.json`: the item, the time, the app
-  you were in and the first ten letters typed; never sums, web searches or clipboard entries)
+  you were in and the first ten letters typed; never sums, web searches or clipboard entries, and web pages only as a
+  scrambled code)
 - `~/Library/Logs/Blink.log`: what Blink did (never what you type or message content)
 
 Words in copied images are read on your Mac, and you can turn that off in Settings → Clipboard. Searching inside files can be

@@ -7,6 +7,7 @@ enum Icon {
     case symbol(String)  // SF Symbol name
     case type(String)    // the system's icon for this uniform type identifier
     case thumbnail(String) // an image file, shown as itself
+    case site(String)    // a website's icon, by its key in SiteIcons (falls back to a globe)
     case contact(String) // a contact's photo, by contact identifier (falls back to a person symbol)
 }
 
@@ -96,6 +97,8 @@ struct ItemAction {
         case "Open in Messages": return "message"
         case "Contact Card": return "person.crop.circle"
         case "Run": return "play"
+        case "Switch to Tab", "Switch to Window": return "macwindow.on.rectangle"
+        case "Open in New Tab": return "plus.square.on.square"
         case "Edit": return "pencil"
         case "Search": return "magnifyingglass"
         default: return "circle"

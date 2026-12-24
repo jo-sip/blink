@@ -6,8 +6,8 @@
 #   scripts/smoke.sh --no-ui  # CLI checks only
 set -u
 cd "$(dirname "$0")/.."
-export BLINK_CONFIG_DIR="$(mktemp -d)" BLINK_DATA_DIR="$(mktemp -d)"
-trap 'rm -rf "$BLINK_CONFIG_DIR" "$BLINK_DATA_DIR"' EXIT
+export BLINK_CONFIG_DIR="$(mktemp -d)" BLINK_DATA_DIR="$(mktemp -d)" BLINK_BROWSER_HOME="$(mktemp -d)"
+trap 'rm -rf "$BLINK_CONFIG_DIR" "$BLINK_DATA_DIR" "$BLINK_BROWSER_HOME"' EXIT
 fails=0
 pass() { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 fail() { printf '  \033[31m✗\033[0m %s\n' "$1"; fails=$((fails + 1)); }
@@ -29,6 +29,11 @@ echo "Search results"
 [ "$("$B" --query music 2>/dev/null | tail -1 | cut -f2)" = "Search files for “music”" ] && pass "last row searches files" || fail "last row searches files"
 [ "$(top 'f')" != "Files" ] && pass "f is free for apps" || fail "f still opens Files"
 "$B" --read-text docs/screenshots/clipboard.png | grep -q "Meeting notes" && pass "reads words in images" || fail "reading words in images"
+chrome="$BLINK_BROWSER_HOME/Library/Application Support/Google/Chrome/Default"
+mkdir -p "$chrome"
+sqlite3 "$chrome/History" "CREATE TABLE urls(url, title, visit_count, typed_count, last_visit_time, hidden);
+    INSERT INTO urls VALUES ('https://zebra.example/stripes', 'Counting stripes', 3, 0, 13400000000000000, 0)"
+[ "$(top 'zebra stripes')" = "Counting stripes" ] && pass "pages you visited" || fail "pages you visited: got '$(top 'zebra stripes')'"
 ms=$("$B" --query chr --bench 2>&1 | sed -n 's/bench: \([0-9.]*\) µs.*/\1/p')
 [ -n "$ms" ] && [ "$(echo "$ms < 1000" | bc)" = 1 ] && pass "app search ${ms}µs per keystroke" || fail "app search slow: ${ms}µs"
 [ ! -f "$BLINK_DATA_DIR/pins.json" ] && pass "no pins written" || fail "pins written during CLI run"

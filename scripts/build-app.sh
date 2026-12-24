@@ -37,7 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSContactsUsageDescription</key><string>Blink shows contact names next to your Messages conversations.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Blink sends your replies through Messages, and empties the Trash through Finder when you ask it to.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Blink sends your replies through Messages, empties the Trash through Finder when you ask it to, and finds and switches to your open browser tabs.</string>
 </dict>
 </plist>
 PLIST
