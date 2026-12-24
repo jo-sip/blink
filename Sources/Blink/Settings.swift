@@ -153,38 +153,41 @@ private struct FolderList: View {
     }
 }
 
-/// Which open browsers Blink may see the tabs of; macOS wants a yes for each.
-private struct TabAccess: View {
-    private struct Browser: Identifiable { let id: String; let name: String; var access: BrowserTabs.Access }
-    @State private var browsers: [Browser] = []
+/// Which open browsers Blink may see the tabs of; macOS wants a yes for each. Kept outside the rows that show it:
+/// a form forgets what its rows hold when it makes them anew.
+private final class TabAccess: ObservableObject {
+    struct Browser: Identifiable, Equatable { let id: String; let name: String; let access: BrowserTabs.Access }
+    @Published private(set) var browsers: [Browser] = []
+    private var watching: [NSObjectProtocol] = []
 
-    var body: some View {
-        ForEach(browsers) { b in
-            LabeledContent(b.name) {
-                switch b.access {
-                case .allowed: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundColor(.green)
-                default: Button(b.access == .denied ? "Open System Settings" : "Allow…") { BrowserTabs.allow(b.id) { _ in look() } }
-                }
-            }
-        }
-        .onAppear(perform: look)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look() }
-        if browsers.isEmpty {
-            Text("Open Chrome, Safari, Edge, Brave or Vivaldi, then come back here to allow it.").font(.caption).foregroundColor(.secondary).onAppear(perform: look)
+    init() {
+        look()
+        // You may be back from System Settings, or have opened a browser.
+        watching.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.look() })
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            watching.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look() })
         }
     }
 
-    private func look() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let found = BrowserTabs.running().compactMap { a in a.bundleIdentifier.map { Browser(id: $0, name: a.localizedName ?? $0, access: BrowserTabs.access($0)) } }
-                .filter { $0.access != .notRunning }
-            DispatchQueue.main.async { browsers = found }
+    deinit {
+        watching.forEach {
+            NotificationCenter.default.removeObserver($0)
+            NSWorkspace.shared.notificationCenter.removeObserver($0)
+        }
+    }
+
+    func look() {
+        let running = BrowserTabs.running().compactMap { a in a.bundleIdentifier.map { ($0, a.localizedName ?? $0) } }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = running.map { Browser(id: $0.0, name: $0.1, access: BrowserTabs.access($0.0)) }.filter { $0.access != .notRunning }
+            DispatchQueue.main.async { if self?.browsers != found { self?.browsers = found } }
         }
     }
 }
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    @StateObject private var tabs = TabAccess()
     @State private var newCode = ""
     @State private var newTarget = ""
     @State private var newAliasApp = ""
@@ -234,7 +237,7 @@ struct SettingsView: View {
         Form {
             Section("Open right now") {
                 source("Browser tabs", "↩ switches to the tab. Chrome’s incognito windows are left out. Type “tabs” to list them all.", $model.config.openTabs)
-                if model.config.openTabs { TabAccess() }
+                if model.config.openTabs { tabAccess }
                 source("Windows", "On any desktop. Type “windows” to list them all.", $model.config.openWindows)
                 if model.config.openWindows, !windowsAllowed {
                     LabeledContent("Needs Accessibility") { Button("Allow…") { Permissions.askForAccessibility() } }
@@ -262,6 +265,20 @@ struct SettingsView: View {
                 .font(.caption).foregroundColor(.secondary)
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder private var tabAccess: some View {
+        ForEach(tabs.browsers) { b in
+            LabeledContent(b.name) {
+                switch b.access {
+                case .allowed: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundColor(.green)
+                default: Button(b.access == .denied ? "Open System Settings" : "Allow…") { BrowserTabs.allow(b.id) { _ in tabs.look() } }
+                }
+            }
+        }
+        if tabs.browsers.isEmpty {
+            Text("Open Chrome, Safari, Edge, Brave or Vivaldi to allow it here.").font(.caption).foregroundColor(.secondary)
+        }
     }
 
     private var windowsAllowed: Bool { AXIsProcessTrusted() }
