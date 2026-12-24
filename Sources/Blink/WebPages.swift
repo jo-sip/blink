@@ -291,9 +291,38 @@ final class WebIndex {
         return address.count > 64 ? String(address.prefix(63)) + "…" : address
     }
 
+    /// Some sites escape their titles twice, so browsers keep "&quot;" where a quote was meant.
+    static func unescape(_ s: String) -> String {
+        guard s.contains("&"), s.contains(";") else { return s }
+        let named = ["amp": "&", "quot": "\"", "apos": "'", "lt": "<", "gt": ">", "nbsp": " ", "ndash": "–", "mdash": "—",
+                     "hellip": "…", "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”", "middot": "·", "bull": "•"]
+        var out = "", rest = s[...]
+        while let amp = rest.firstIndex(of: "&") {
+            out += rest[..<amp]
+            rest = rest[amp...]
+            if let end = rest.prefix(10).firstIndex(of: ";") {
+                let code = rest[rest.index(after: amp)..<end]
+                var char = named[String(code)]
+                if code.hasPrefix("#") {
+                    let digits = code.dropFirst()
+                    let n = digits.lowercased().hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+                    char = n.flatMap { $0 >= 32 ? Unicode.Scalar($0) : nil }.map { String(Character($0)) }
+                }
+                if let char {
+                    out += char
+                    rest = rest[rest.index(after: end)...]
+                    continue
+                }
+            }
+            out += "&"
+            rest = rest.dropFirst()
+        }
+        return out + rest
+    }
+
     /// On one line, without a count of what's new.
     static func tidy(_ title: String) -> String {
-        var title = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var title = unescape(title).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         // "(3) YouTube": three new things back then.
         if title.hasPrefix("("), let end = title.firstIndex(of: ")"), title[title.index(after: title.startIndex)..<end].allSatisfy({ $0.isNumber || $0 == "+" }) {
             let rest = title[title.index(after: end)...].trimmingCharacters(in: .whitespaces)

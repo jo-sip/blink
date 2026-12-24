@@ -277,6 +277,8 @@ private final class ItemCell: NSTableCellView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         title.lineBreakMode = .byTruncatingTail
+        title.maximumNumberOfLines = 1
+        subtitle.maximumNumberOfLines = 1
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.textColor = Theme.secondary
         subtitle.lineBreakMode = .byTruncatingTail
@@ -322,10 +324,17 @@ private final class ItemCell: NSTableCellView {
         hint.isHidden = hint.parts.isEmpty
     }
 
+    /// Styled text ignores the label's own way of cutting off what doesn't fit, so it has to say so itself.
+    private static let oneLine: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+
     /// `query`: typed text to pick out in the title. `number`: its ⌘-number, in a list of actions.
     func configure(_ item: Item, query: String, number: Int? = nil) {
         let plain = NSFont.systemFont(ofSize: 15, weight: query.isEmpty ? .medium : .regular)
-        let text = NSMutableAttributedString(string: item.title, attributes: [.font: plain, .foregroundColor: Theme.text])
+        let text = NSMutableAttributedString(string: item.title, attributes: [.font: plain, .foregroundColor: Theme.text, .paragraphStyle: Self.oneLine])
         for r in matchedRanges(query, in: item.title) { text.addAttribute(.font, value: NSFont.systemFont(ofSize: 15, weight: .bold), range: r) }
         title.attributedStringValue = text
         subtitle.stringValue = item.subtitle

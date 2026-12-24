@@ -249,6 +249,13 @@ final class WebPagesTests: XCTestCase {
         XCTAssertFalse(Browser.isBlocked(home: makeTempDir().path), "no browsers, nothing to ask for")
     }
 
+    func testTitlesWithWebCodes() {
+        XCTAssertEqual(WebIndex.tidy("a system&#39;s &quot;impulse response&quot; &amp; more"), "a system's \"impulse response\" & more")
+        XCTAssertEqual(WebIndex.tidy("It&#x2019;s&nbsp;here"), "It’s here")
+        XCTAssertEqual(WebIndex.tidy("&amp;quot;"), "&quot;", "only one layer")
+        for plain in ["Q&A; more", "AT&T", "&", "a & b; c", "&;", "&#;", "&#xD800;", "&#0;", "&unknown;", "R&D &"] { XCTAssertEqual(WebIndex.tidy(plain), plain) }
+    }
+
     func testNoBrowsers() {
         let p = WebPagesProvider(history: true, bookmarks: true, home: makeTempDir().path, usage: tempUsage())
         p.loadNow()
